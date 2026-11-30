@@ -896,7 +896,7 @@ export async function leaveCustomMatch(request: ApiRequest) {
   return { left: true };
 }
 
-/** Advances a resolved round and finalizes the best-of-five score exactly once. */
+/** Advances lobby rounds and finalizes a one-round duel or best-of-five lobby exactly once. */
 export async function advanceMatchRound(request: ApiRequest) {
   const uid = requireUid(request);
   const matchId = idField(request.data, "matchId");

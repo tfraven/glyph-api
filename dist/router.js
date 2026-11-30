@@ -4,7 +4,7 @@ import { firebaseAdminCredentialsConfigured, firebaseAdminCredentialsError } fro
 import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
-import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
+import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
 function respond(res, status, payload) {
@@ -163,6 +163,8 @@ async function dispatch(req, res) {
     const request = apiRequest(uid, body);
     if (method === "POST" && path === "/api/social/username")
         return respond(res, 200, await changeGlyphUsername(request));
+    if (method === "POST" && path === "/api/social/profile/photo")
+        return respond(res, 200, await syncPublicProfilePhoto(request));
     if (method === "POST" && path === "/api/social/friend-requests")
         return respond(res, 200, await sendFriendRequest(request));
     if (method === "POST" && path === "/api/matches/reconcile")

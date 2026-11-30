@@ -53,6 +53,7 @@ Do not commit local credential files.
 ## Routes
 
 - `POST /api/social/username`
+- `POST /api/social/profile/photo`
 - `POST /api/social/friend-requests`
 - `POST|PATCH /api/social/friend-requests/:senderUid/response`
 - `DELETE /api/social/friends/:friendUid`
@@ -67,6 +68,8 @@ Do not commit local credential files.
 - Service-authenticated: `POST /api/internal/reconcile` and `POST /api/billing/play-notifications`
 
 All player routes require `Authorization: Bearer <Firebase ID token>`. The API never trusts a uid supplied in the JSON body.
+
+Friend duels are single-round matches. Custom lobbies remain best-of-five.
 
 
 

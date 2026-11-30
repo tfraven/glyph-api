@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { getAuth } from "firebase-admin/auth";
 import "./firebase.js";
 import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { ApiError as HttpsError } from "./errors.js";
@@ -204,6 +205,29 @@ export async function changeGlyphUsername(request) {
     const eligibleAt = changedAt ? changedAt + cooldown : Date.now();
     return { username: profileAfterChange.username ?? key, usernameChangedAtMillis: changedAt, nextChangeAtMillis: eligibleAt };
 }
+/** Sync a trusted Google provider photo URL to the public profile projection. */
+export async function syncPublicProfilePhoto(request) {
+    const uid = requireUid(request);
+    const firebaseUser = await getAuth().getUser(uid);
+    let photoUrl = null;
+    if (firebaseUser.photoURL) {
+        try {
+            const candidate = new URL(firebaseUser.photoURL);
+            if (candidate.protocol === "https:" && candidate.hostname.endsWith(".googleusercontent.com")) {
+                photoUrl = candidate.toString();
+            }
+        }
+        catch {
+            // Keep the initials fallback for malformed provider photo URLs.
+        }
+    }
+    await publicRef(uid).set({
+        uid,
+        photoUrl: photoUrl ?? FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { photoUrl };
+}
 /** Searches by exact normalized handle and creates a one-way incoming request. */
 export async function sendFriendRequest(request) {
     const uid = requireUid(request);
@@ -323,9 +347,16 @@ function matchPayload(id, type, ranked, timerSeconds, hostUid, members, status) 
         id, type, ranked, custom: !ranked, timerSeconds, hostUid,
         participantUids: members.map((m) => m.uid),
         members: Object.fromEntries(members.map((m) => [m.uid, m])),
-        status, currentRound: 0, maxRounds: 5, roundSummaries: [],
+        status, currentRound: 0, maxRounds: type === "DUEL" ? 1 : 5, roundSummaries: [],
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     };
+}
+function maxRoundsFor(match) {
+    // Keep duels single round even when an older deployed match document says five.
+    if (match.type === "DUEL")
+        return 1;
+    const configured = Number(match.maxRounds);
+    return Number.isInteger(configured) && configured > 0 ? configured : 5;
 }
 /** Creates an unranked custom lobby and sends invitations to accepted friends. */
 export async function createCustomLobby(request) {
@@ -869,7 +900,7 @@ export async function advanceMatchRound(request) {
             await finalizeMatch(tx, matchId, match, now, activeUids[0] ?? null);
             return;
         }
-        if (round >= 5) {
+        if (round >= maxRoundsFor(match)) {
             await finalizeMatch(tx, matchId, match, now);
             return;
         }
@@ -931,7 +962,7 @@ export async function reconcileCustomMatches(matchIds) {
                         return;
                     const active = uids.filter((playerUid) => members[playerUid]?.joined && members[playerUid]?.active);
                     const firstToThree = Object.values(members).find((m) => m.roundWins >= 3)?.uid;
-                    if (firstToThree || active.length <= 1 || Number(match.currentRound) >= 5) {
+                    if (firstToThree || active.length <= 1 || Number(match.currentRound) >= maxRoundsFor(match)) {
                         const forcedWinner = firstToThree ??
                             (active.length === 1 ? active[0] : active.length === 0 ? null : undefined);
                         await finalizeMatch(tx, matchDocumentRef.id, match, now, forcedWinner);
