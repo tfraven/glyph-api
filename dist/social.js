@@ -500,6 +500,9 @@ export async function startQuickMatch(request) {
             response = { status: "WAITING" };
             return;
         }
+        if (ticket?.status === "WAITING" && millis(ticket.expiresAtMillis) > now) {
+            throw new HttpsError("failed-precondition", "Cancel your current matchmaking search before changing its settings.");
+        }
         if (ticket?.status === "MATCHED" && typeof ticket.matchId === "string") {
             const previousMatch = await tx.get(matchRef(ticket.matchId));
             if (previousMatch.exists && !["COMPLETE", "CANCELLED"].includes(String(previousMatch.get("status")))) {
