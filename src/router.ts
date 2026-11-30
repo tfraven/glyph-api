@@ -161,7 +161,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (!firebaseAdminCredentialsConfigured) {
     throw new ApiError(
       "unavailable",
-      firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_SERVICE_ACCOUNT_JSON in Vercel and redeploy."
+      firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel and redeploy."
     );
   }
 

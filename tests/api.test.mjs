@@ -143,9 +143,9 @@ test("Malformed or missing Vercel credentials keep /api/health alive and return 
   `;
 
   for (const envOverrides of [
-    { VERCEL: "1", FIREBASE_SERVICE_ACCOUNT_JSON: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: "{bad-json" },
-    { VERCEL: "1", FIREBASE_SERVICE_ACCOUNT_JSON: "{bad-json", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: "" },
-    { VERCEL: "1", FIREBASE_SERVICE_ACCOUNT_JSON: "", FIREBASE_CLIENT_EMAIL: "svc@example.iam.gserviceaccount.com", FIREBASE_PRIVATE_KEY: "" },
+    { VERCEL: "1", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: "{bad-json" },
+    { VERCEL: "1", FIREBASE_CLIENT_EMAIL: "svc@example.iam.gserviceaccount.com", FIREBASE_PRIVATE_KEY: "", GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: "" },
+    { VERCEL: "1", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n" },
   ]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       env: { ...process.env, ...envOverrides },
@@ -169,7 +169,6 @@ test("Individual FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVAT
     env: {
       ...process.env,
       VERCEL: "1",
-      FIREBASE_SERVICE_ACCOUNT_JSON: "",
       FIREBASE_PROJECT_ID: "glyph-48c66",
       FIREBASE_CLIENT_EMAIL: "firebase-adminsdk@glyph-48c66.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: encodedPem,

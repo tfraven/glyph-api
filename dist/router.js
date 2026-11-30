@@ -142,7 +142,7 @@ async function dispatch(req, res) {
     if (method === "GET" && path === "/api/health")
         return respond(res, 200, { status: "ok" });
     if (!firebaseAdminCredentialsConfigured) {
-        throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_SERVICE_ACCOUNT_JSON in Vercel and redeploy.");
+        throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel and redeploy.");
     }
     if (method === "POST" && path === "/api/internal/reconcile") {
         const cronSecret = process.env.CRON_SECRET;

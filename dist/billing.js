@@ -10,7 +10,7 @@ let cachedPublisher;
 function getPublisher() {
     if (cachedPublisher)
         return cachedPublisher;
-    const playServiceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() || process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    const playServiceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim();
     let playCredentials;
     if (playServiceAccountJson) {
         try {
