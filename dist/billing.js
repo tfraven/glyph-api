@@ -5,9 +5,12 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { ApiError } from "./errors.js";
 const PACKAGE_NAME = "com.raven.glyph";
 const PRODUCT_IDS = new Set(["glyph_plus_monthly", "glyph_plus_yearly"]);
+const playServiceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON ?? process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+const playCredentials = playServiceAccountJson ? JSON.parse(playServiceAccountJson) : undefined;
 const publisher = google.androidpublisher({
     version: "v3",
     auth: new google.auth.GoogleAuth({
+        ...(playCredentials ? { credentials: playCredentials } : {}),
         scopes: ["https://www.googleapis.com/auth/androidpublisher"],
     }),
 });

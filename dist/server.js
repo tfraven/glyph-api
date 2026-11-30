@@ -1,4 +1,3 @@
-import { createServer } from "node:http";
 import { getAuth } from "firebase-admin/auth";
 import "./firebase.js";
 import { OAuth2Client } from "google-auth-library";
@@ -7,7 +6,6 @@ import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./
 import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
-const PORT = Number(process.env.PORT ?? 8080);
 function respond(res, status, payload) {
     res.writeHead(status, {
         "content-type": "application/json; charset=utf-8",
@@ -19,6 +17,11 @@ function respond(res, status, payload) {
 }
 function readJson(req) {
     return new Promise((resolve, reject) => {
+        const existingBody = req.body;
+        if (existingBody && typeof existingBody === "object" && !Array.isArray(existingBody)) {
+            resolve(existingBody);
+            return;
+        }
         const chunks = [];
         let total = 0;
         req.on("data", (chunk) => {
@@ -92,7 +95,10 @@ async function dispatch(req, res) {
     if (method === "GET" && path === "/api/health")
         return respond(res, 200, { status: "ok" });
     if (method === "POST" && path === "/api/internal/reconcile") {
-        await verifyServiceToken(req, "SCHEDULER_OIDC_AUDIENCE", "SCHEDULER_SERVICE_ACCOUNT");
+        const cronSecret = process.env.CRON_SECRET;
+        if (!cronSecret || bearer(req) !== cronSecret) {
+            throw new ApiError("unauthenticated", "Cron authentication failed.");
+        }
         await reconcileCustomMatches();
         return respond(res, 200, { ok: true });
     }
@@ -154,8 +160,8 @@ async function dispatch(req, res) {
     }
     respond(res, 404, { error: { code: "not-found", message: "API route not found." } });
 }
-const server = createServer((req, res) => {
-    dispatch(req, res).catch((error) => {
+export async function handleRequest(req, res) {
+    await dispatch(req, res).catch((error) => {
         if (res.headersSent || res.destroyed)
             return;
         const apiError = error instanceof ApiError ? error : new ApiError("internal", "The request could not be completed.");
@@ -163,7 +169,4 @@ const server = createServer((req, res) => {
             console.error("Glyph API request failed", error);
         respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
     });
-});
-server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Glyph API listening on ${PORT}`);
-});
+}
