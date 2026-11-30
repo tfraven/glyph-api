@@ -13,6 +13,7 @@ import {
   joinCustomMatch,
   leaveCustomMatch,
   reconcileCustomMatches,
+  reconcilePlayerMatches,
   removeFriend,
   respondDuelChallenge,
   respondFriendRequest,
@@ -135,6 +136,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
   if (method === "POST" && path === "/api/social/friend-requests") return respond(res, 200, await sendFriendRequest(request));
+  if (method === "POST" && path === "/api/matches/reconcile") return respond(res, 200, await reconcilePlayerMatches(request));
   if (method === "POST" && path === "/api/matches/lobbies") return respond(res, 200, await createCustomLobby(request));
   if (method === "POST" && path === "/api/matches/duel-challenges") return respond(res, 200, await sendDuelChallenge(request));
   if (method === "POST" && path === "/api/billing/verify") return respond(res, 200, await verifyGlyphSubscription(request));

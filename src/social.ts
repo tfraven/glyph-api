@@ -841,15 +841,33 @@ export async function advanceMatchRound(request: ApiRequest) {
   return { advanced: true };
 }
 
-/** Server clock fallback: settle expired/disconnected rounds even when every client is closed. */
-export async function reconcileCustomMatches() {
-  const now = Date.now();
-  const matches = await db.collection("matches")
-    .where("status", "in", ["IN_PROGRESS", "ROUND_COMPLETE"])
-    .limit(100)
-    .get();
+/** Reconciles only matches visible to the signed-in player (used on active-client heartbeats). */
+export async function reconcilePlayerMatches(request: ApiRequest) {
+  const uid = requireUid(request);
+  const rawIds = request.data?.matchIds;
+  if (!Array.isArray(rawIds) || rawIds.length > 20 || rawIds.some((id) => typeof id !== "string" || id.length > 128)) {
+    throw new HttpsError("invalid-argument", "The match list is invalid.");
+  }
+  const matchIds = [...new Set(rawIds as string[])];
+  const snapshots = await Promise.all(matchIds.map((id) => matchRef(id).get()));
+  if (snapshots.some((match) => match.exists && !(match.get("participantUids") as string[]).includes(uid))) {
+    throw new HttpsError("permission-denied", "You are not a participant in every requested match.");
+  }
+  await reconcileCustomMatches(matchIds);
+  return { reconciled: snapshots.filter((match) => match.exists).length };
+}
 
-  for (const matchDocument of matches.docs) {
+/** Server clock fallback: settle expired/disconnected rounds even when every client is closed. */
+export async function reconcileCustomMatches(matchIds?: string[]) {
+  const now = Date.now();
+  const matches = matchIds === undefined
+    ? (await db.collection("matches")
+      .where("status", "in", ["IN_PROGRESS", "ROUND_COMPLETE"])
+      .limit(100)
+      .get()).docs
+    : await Promise.all([...new Set(matchIds)].slice(0, 20).map((id) => matchRef(id).get()));
+
+  for (const matchDocument of matches) {
     await db.runTransaction(async (tx) => {
       const snap = await tx.get(matchDocument.ref);
       if (!snap.exists) return;

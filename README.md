@@ -23,13 +23,13 @@ The Android API base is `https://glyph-api-six.vercel.app/api`. To override it f
 
 - `FIREBASE_PROJECT_ID=glyph-48c66`
 - `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON for a dedicated Firebase service account with only the Firestore and Firebase Auth permissions this API needs.
-- `CRON_SECRET`: long random secret; Vercel Cron sends it as `Authorization: Bearer <secret>`.
+- `CRON_SECRET`: long random secret for the optional scheduled reconciliation endpoint.
 - `PLAY_RTDN_OIDC_AUDIENCE` and `PLAY_RTDN_SERVICE_ACCOUNT`: Google OIDC audience and service-account email configured on the Play RTDN Pub/Sub push subscription.
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: service account authorized for the Google Play Developer API and granted access to this app in Play Console. It can be the Firebase service-account JSON only if that account has also been explicitly granted the Play permissions.
 
 Add secrets in Vercel Project Settings → Environment Variables. Never commit service-account JSON or `.env` files.
 
-Vercel Cron is configured for every minute to settle expired or abandoned matches. Vercel Hobby allows only daily cron schedules; this one-minute match reconciler requires a Vercel plan that supports per-minute cron jobs. See the [Vercel Cron plan limits](https://vercel.com/docs/cron-jobs/usage-and-pricing).
+The Android app calls a scoped reconciliation endpoint while players are active and again when they return. This avoids requiring a paid, per-minute Vercel Cron plan. If you later enable Vercel Pro, you can schedule `POST /api/internal/reconcile` every minute and set `CRON_SECRET` to settle matches even while every player is offline.
 
 The CLI must be logged into the Vercel account that owns `glyph-api-six` before linking or deploying. Use `npx vercel login`, then `npx vercel link` and `npx vercel deploy --prod` from this directory.
 
@@ -55,6 +55,7 @@ Do not commit local credential files.
 - `PUT /api/social/blocks/:targetUid`
 - `PUT /api/social/presence`
 - `POST /api/matches/lobbies`
+- `POST /api/matches/reconcile`
 - `POST /api/matches/duel-challenges`
 - `PATCH /api/matches/duel-challenges/:challengeId/response`
 - `POST|PUT /api/matches/:matchId/{join|ready|start|guesses|expire|leave|advance}`
