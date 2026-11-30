@@ -5,6 +5,7 @@ import { firebaseAdminCredentialsConfigured, firebaseAdminCredentialsError } fro
 import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode, type ApiRequest } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
+import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import {
   advanceMatchRound,
   blockPlayer,
@@ -187,6 +188,11 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
   if (method === "POST" && path === "/api/social/profile/photo") return respond(res, 200, await syncPublicProfilePhoto(request));
+  if (method === "POST" && path === "/api/leaderboards/sync") return respond(res, 200, await syncLeaderboardStats(request));
+  if (method === "GET" && path.startsWith("/api/leaderboards/")) {
+    const category = decodeParam(path.slice("/api/leaderboards/".length));
+    return respond(res, 200, await getGlyphLeaderboard(apiRequest(uid, { category })));
+  }
   if (method === "POST" && path === "/api/social/friend-requests") return respond(res, 200, await sendFriendRequest(request));
   if (method === "POST" && path === "/api/matches/reconcile") return respond(res, 200, await reconcilePlayerMatches(request));
   if (method === "POST" && path === "/api/matches/lobbies") return respond(res, 200, await createCustomLobby(request));

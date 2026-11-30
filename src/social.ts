@@ -16,6 +16,12 @@ const USERNAME_COOLDOWN_PLUS_MS = 7 * 24 * 60 * 60 * 1000;
 const OLD_HANDLE_HOLD_MS = 14 * 24 * 60 * 60 * 1000;
 const VALID_TIMERS = new Set([60, 120, 300]);
 const MAX_PARTICIPANTS = 8;
+const INVITE_WINDOW_MS = 10 * 60 * 1000;
+const INVITE_PAIR_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_INVITES_PER_WINDOW = 12;
+const MAX_INVITES_PER_FRIEND_PER_DAY = 3;
+const INVITE_COOLDOWN_MS = 60 * 1000;
+const INVITE_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const RESERVED_USERNAMES = new Set([
   "admin", "administrator", "support", "moderator", "mod", "staff", "official",
   "glyph", "glyphplus", "system", "help", "leaderboard", "null", "undefined",
@@ -109,6 +115,7 @@ function requestsRef(uid: string) { return userRef(uid).collection("friendReques
 function inboxRef(uid: string) { return userRef(uid).collection("inbox"); }
 function blocksRef(uid: string) { return userRef(uid).collection("blocks"); }
 function matchRef(id: string) { return db.collection("matches").doc(id); }
+function invitationLimitRef(uid: string) { return db.collection("socialInvitationLimits").doc(uid); }
 function playerRef(matchId: string, round: number, uid: string) {
   return matchRef(matchId).collection("rounds").doc(String(round)).collection("players").doc(uid);
 }
@@ -134,6 +141,50 @@ async function profileUsername(uid: string): Promise<string> {
 async function checkFriendship(a: string, b: string): Promise<void> {
   const [ab, ba] = await Promise.all([friendsRef(a).doc(b).get(), friendsRef(b).doc(a).get()]);
   if (!ab.exists || !ba.exists) throw new HttpsError("failed-precondition", "Add this player as a friend first.");
+}
+
+/** Enforces account and per-friend invite limits inside the same transaction as the invite. */
+async function reserveInvitationLimits(
+  tx: FirebaseFirestore.Transaction,
+  senderUid: string,
+  recipientUids: string[],
+  now: number,
+): Promise<void> {
+  const uniqueRecipients = [...new Set(recipientUids)];
+  const accountRef = invitationLimitRef(senderUid);
+  const pairRefs = uniqueRecipients.map((recipientUid) => accountRef.collection("recipients").doc(recipientUid));
+  const [accountSnap, ...pairSnaps] = await Promise.all([accountRef, ...pairRefs].map((ref) => tx.get(ref)));
+
+  const windowStart = Number(accountSnap.get("windowStartMillis") ?? 0);
+  const activeWindow = windowStart > 0 && now - windowStart < INVITE_WINDOW_MS;
+  const sentInWindow = activeWindow ? Number(accountSnap.get("sentInWindow") ?? 0) : 0;
+  if (sentInWindow + uniqueRecipients.length > MAX_INVITES_PER_WINDOW) {
+    throw new HttpsError("resource-exhausted", "You've sent several invitations. Please try again in a few minutes.");
+  }
+  for (const [index, snapshot] of pairSnaps.entries()) {
+    const pairWindowStart = Number(snapshot.get("windowStartMillis") ?? 0);
+    const inPairWindow = pairWindowStart > 0 && now - pairWindowStart < INVITE_PAIR_WINDOW_MS;
+    const sentToRecipient = inPairWindow ? Number(snapshot.get("sentInWindow") ?? 0) : 0;
+    const lastSentAt = Number(snapshot.get("lastSentAtMillis") ?? 0);
+    if (lastSentAt > 0 && now - lastSentAt < INVITE_COOLDOWN_MS) {
+      throw new HttpsError("resource-exhausted", "Give your friend a moment before sending another invitation.");
+    }
+    if (sentToRecipient >= MAX_INVITES_PER_FRIEND_PER_DAY) {
+      throw new HttpsError("resource-exhausted", "You've reached today's invitation limit for this friend.");
+    }
+    const pairWindow = inPairWindow ? pairWindowStart : now;
+    tx.set(pairRefs[index]!, {
+      windowStartMillis: pairWindow,
+      sentInWindow: sentToRecipient + 1,
+      lastSentAtMillis: now,
+    });
+  }
+  const nextWindowStart = activeWindow ? windowStart : now;
+  tx.set(accountRef, {
+    windowStartMillis: nextWindowStart,
+    sentInWindow: sentInWindow + uniqueRecipients.length,
+    updatedAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
 }
 
 function isPlusActive(profile: AnyData, now: number): boolean {
@@ -400,15 +451,16 @@ export async function createCustomLobby(request: ApiRequest) {
   const [hostName, ...friendNames] = await Promise.all([uid, ...uniqueInvitees].map(profileUsername));
   const members = [member(uid, hostName, true, true), ...uniqueInvitees.map((friendUid, i) => member(friendUid, friendNames[i]!, false, false))];
   const ref = db.collection("matches").doc();
-  const batch = db.batch();
-  batch.set(ref, matchPayload(ref.id, "LOBBY", false, timerSeconds, uid, members, "WAITING"));
-  uniqueInvitees.forEach((friendUid) => {
-    batch.set(inboxRef(friendUid).doc(`lobby_${ref.id}`), {
+  const now = Date.now();
+  await db.runTransaction(async (tx) => {
+    await reserveInvitationLimits(tx, uid, uniqueInvitees, now);
+    tx.set(ref, matchPayload(ref.id, "LOBBY", false, timerSeconds, uid, members, "WAITING"));
+    uniqueInvitees.forEach((friendUid) => tx.set(inboxRef(friendUid).doc(`lobby_${ref.id}`), {
       id: `lobby_${ref.id}`, kind: "LOBBY_INVITE", matchId: ref.id,
-      fromUid: uid, fromUsername: hostName, timerSeconds, createdAt: FieldValue.serverTimestamp(), status: "PENDING",
-    });
+      fromUid: uid, fromUsername: hostName, timerSeconds, expiresAtMillis: now + INVITE_EXPIRY_MS,
+      createdAt: FieldValue.serverTimestamp(), status: "PENDING",
+    }));
   });
-  await batch.commit();
   return { matchId: ref.id };
 }
 
@@ -424,19 +476,25 @@ export async function sendDuelChallenge(request: ApiRequest) {
     blocksRef(uid).doc(targetUid).get(), blocksRef(targetUid).doc(uid).get(), profileUsername(uid),
   ]);
   if (fromBlock.exists || toBlock.exists) throw new HttpsError("permission-denied", "A block prevents this challenge.");
-  const challenge = db.collection("duelChallenges").doc();
-  const batch = db.batch();
-  batch.set(challenge, {
-    id: challenge.id, challengerUid: uid, challengedUid: targetUid,
-    challengerUsername: challengerName, timerSeconds, ranked, status: "PENDING",
-    createdAt: FieldValue.serverTimestamp(),
+  const challenge = db.collection("duelChallenges").doc(`${uid}_${targetUid}`);
+  const now = Date.now();
+  await db.runTransaction(async (tx) => {
+    const existing = await tx.get(challenge);
+    if (existing.exists && existing.get("status") === "PENDING" && millis(existing.get("expiresAtMillis")) > now) {
+      throw new HttpsError("already-exists", "A duel invitation is already waiting for this friend.");
+    }
+    await reserveInvitationLimits(tx, uid, [targetUid], now);
+    tx.set(challenge, {
+      id: challenge.id, challengerUid: uid, challengedUid: targetUid,
+      challengerUsername: challengerName, timerSeconds, ranked, status: "PENDING",
+      createdAt: FieldValue.serverTimestamp(), expiresAtMillis: now + INVITE_EXPIRY_MS,
+    });
+    tx.set(inboxRef(targetUid).doc(`duel_${challenge.id}`), {
+      id: `duel_${challenge.id}`, kind: "DUEL_CHALLENGE", challengeId: challenge.id,
+      fromUid: uid, fromUsername: challengerName, timerSeconds, ranked,
+      expiresAtMillis: now + INVITE_EXPIRY_MS, createdAt: FieldValue.serverTimestamp(), status: "PENDING",
+    });
   });
-  batch.set(inboxRef(targetUid).doc(`duel_${challenge.id}`), {
-    id: `duel_${challenge.id}`, kind: "DUEL_CHALLENGE", challengeId: challenge.id,
-    fromUid: uid, fromUsername: challengerName, timerSeconds, ranked,
-    createdAt: FieldValue.serverTimestamp(), status: "PENDING",
-  });
-  await batch.commit();
   return { challengeId: challenge.id };
 }
 
@@ -448,12 +506,28 @@ export async function respondDuelChallenge(request: ApiRequest) {
   const challengedName = accept ? await profileUsername(uid) : "";
   const match = db.collection("matches").doc();
   let challengerUid = "";
+  let resultMatchId: string | null = null;
+  let expired = false;
+  const now = Date.now();
   await db.runTransaction(async (tx) => {
     const challengeSnap = await tx.get(ref);
-    if (!challengeSnap.exists || challengeSnap.get("challengedUid") !== uid || challengeSnap.get("status") !== "PENDING") {
+    if (!challengeSnap.exists || challengeSnap.get("challengedUid") !== uid) {
       throw new HttpsError("not-found", "This duel challenge is no longer available.");
     }
     const data = challengeSnap.data()!;
+    const status = data.status as string;
+    if (accept && status === "ACCEPTED" && typeof data.matchId === "string") {
+      resultMatchId = data.matchId;
+      return;
+    }
+    if (!accept && status === "DECLINED") return;
+    if (status !== "PENDING") throw new HttpsError("not-found", "This duel challenge is no longer available.");
+    if (millis(data.expiresAtMillis) > 0 && millis(data.expiresAtMillis) <= now) {
+      tx.update(ref, { status: "EXPIRED", respondedAt: FieldValue.serverTimestamp() });
+      tx.delete(inboxRef(uid).doc(`duel_${challengeId}`));
+      expired = true;
+      return;
+    }
     challengerUid = data.challengerUid as string;
     const [blockedA, blockedB] = await Promise.all([
       tx.get(blocksRef(uid).doc(challengerUid)), tx.get(blocksRef(challengerUid).doc(uid)),
@@ -462,6 +536,7 @@ export async function respondDuelChallenge(request: ApiRequest) {
     tx.update(ref, { status: accept ? "ACCEPTED" : "DECLINED", respondedAt: FieldValue.serverTimestamp(), matchId: accept ? match.id : null });
     tx.delete(inboxRef(uid).doc(`duel_${challengeId}`));
     if (accept) {
+      resultMatchId = match.id;
       tx.set(match, matchPayload(match.id, "DUEL", data.ranked === true, data.timerSeconds, challengerUid,
         [member(challengerUid, data.challengerUsername, true, false), member(uid, challengedName, true, false)], "WAITING"));
       tx.set(inboxRef(challengerUid).doc(`duel_match_${match.id}`), {
@@ -476,26 +551,30 @@ export async function respondDuelChallenge(request: ApiRequest) {
       });
     }
   });
-  return { accepted: accept, matchId: accept ? match.id : null };
+  if (expired) throw new HttpsError("not-found", "This duel invitation has expired.");
+  return { accepted: accept, matchId: accept ? resultMatchId : null };
 }
 
 export async function joinCustomMatch(request: ApiRequest) {
   const uid = requireUid(request);
   const matchId = idField(request.data, "matchId");
   const ref = matchRef(matchId);
-  const requestInboxRef = inboxRef(uid).doc(`lobby_${matchId}`);
   const name = await profileUsername(uid);
   await db.runTransaction(async (tx) => {
-    const [matchSnap, inviteSnap] = await Promise.all([tx.get(ref), tx.get(requestInboxRef)]);
-    if (!matchSnap.exists || !inviteSnap.exists || matchSnap.get("type") !== "LOBBY" || matchSnap.get("status") !== "WAITING") {
+    const matchSnap = await tx.get(ref);
+    if (!matchSnap.exists || matchSnap.get("type") !== "LOBBY" || matchSnap.get("status") !== "WAITING") {
       throw new HttpsError("not-found", "This lobby invitation is no longer available.");
     }
     const members = (matchSnap.get("members") ?? {}) as Record<string, Member>;
     const current = members[uid];
     if (!current) throw new HttpsError("permission-denied", "You are not invited to this lobby.");
+    // Membership is authoritative. Inbox delivery can be delayed, dismissed or retried;
+    // requiring its document here made a valid invitation fail on duplicate taps.
+    if (current.joined) return;
+    if (!current.active) throw new HttpsError("failed-precondition", "You declined this lobby invitation.");
     members[uid] = { ...current, username: name, joined: true, ready: false };
     tx.update(ref, { members, updatedAt: FieldValue.serverTimestamp() });
-    tx.delete(requestInboxRef);
+    tx.delete(inboxRef(uid).doc(`lobby_${matchId}`));
   });
   return { joined: true };
 }
@@ -829,8 +908,9 @@ export async function leaveCustomMatch(request: ApiRequest) {
     members[uid] = { ...members[uid]!, active: false, ready: false };
     if (match.status === "WAITING") {
       const uids = match.participantUids as string[];
-      const remainingPotential = uids.filter((playerUid) => playerUid !== uid && members[playerUid]?.active);
-      if (match.hostUid === uid || match.type === "DUEL" || remainingPotential.length < 2) {
+      // Declining or leaving as an invitee must only remove that player. It must not
+      // cancel a host's lobby while other invited friends are still deciding.
+      if (match.hostUid === uid || match.type === "DUEL") {
         tx.update(ref, { members, status: "CANCELLED", updatedAt: FieldValue.serverTimestamp() });
         uids.forEach((playerUid) => {
           tx.delete(inboxRef(playerUid).doc(`lobby_${matchId}`));
