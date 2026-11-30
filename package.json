@@ -2,11 +2,14 @@
   "name": "glyph-api",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22 <25" },
+  "engines": {
+    "node": ">=22 <25"
+  },
   "scripts": {
     "build": "node scripts/clean-dist.cjs && tsc -p tsconfig.json && node scripts/copy-assets.cjs",
-    "start": "node dist/dev.js",
-    "check": "tsc -p tsconfig.json --noEmit"
+    "start": "node --env-file-if-exists=.env dist/dev.js",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "firebase-admin": "^13.5.0",
@@ -18,3 +21,4 @@
     "typescript": "^5.7.2"
   }
 }
+

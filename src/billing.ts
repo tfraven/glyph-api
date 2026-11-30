@@ -6,16 +6,44 @@ import { ApiError, type ApiRequest } from "./errors.js";
 
 const PACKAGE_NAME = "com.raven.glyph";
 const PRODUCT_IDS = new Set(["glyph_plus_monthly", "glyph_plus_yearly"]);
-const playServiceAccountJson = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON ?? process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-const playCredentials = playServiceAccountJson ? JSON.parse(playServiceAccountJson) : undefined;
-const publisher = google.androidpublisher({
-  version: "v3",
-  auth: new google.auth.GoogleAuth({
-    ...(playCredentials ? { credentials: playCredentials } : {}),
-    scopes: ["https://www.googleapis.com/auth/androidpublisher"],
-  }),
-});
 const db = getFirestore();
+
+let cachedPublisher: ReturnType<typeof google.androidpublisher> | undefined;
+
+function getPublisher() {
+  if (cachedPublisher) return cachedPublisher;
+  const playServiceAccountJson =
+    process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON?.trim() || process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  let playCredentials: Record<string, unknown> | undefined;
+  if (playServiceAccountJson) {
+    try {
+      const parsed: unknown = JSON.parse(playServiceAccountJson);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("not an object");
+      }
+      playCredentials = parsed as Record<string, unknown>;
+      if (typeof playCredentials.private_key === "string" && playCredentials.private_key.includes("\\n")) {
+        playCredentials.private_key = playCredentials.private_key.replace(/\\n/g, "\n");
+      }
+    } catch {
+      throw new ApiError("unavailable", "Google Play service account credentials are invalid.");
+    }
+  } else if (process.env.FIREBASE_CLIENT_EMAIL?.trim() && process.env.FIREBASE_PRIVATE_KEY?.trim()) {
+    playCredentials = {
+      project_id: process.env.FIREBASE_PROJECT_ID?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim() || "glyph-48c66",
+      client_email: process.env.FIREBASE_CLIENT_EMAIL.trim(),
+      private_key: process.env.FIREBASE_PRIVATE_KEY.trim().replace(/\\n/g, "\n"),
+    };
+  }
+  cachedPublisher = google.androidpublisher({
+    version: "v3",
+    auth: new google.auth.GoogleAuth({
+      ...(playCredentials ? { credentials: playCredentials } : {}),
+      scopes: ["https://www.googleapis.com/auth/androidpublisher"],
+    }),
+  });
+  return cachedPublisher;
+}
 
 function requiredUid(request: ApiRequest): string {
   const uid = request.auth?.uid;
@@ -23,8 +51,13 @@ function requiredUid(request: ApiRequest): string {
   return uid;
 }
 
-async function verifyAndApplySubscription(uid: string, productId: string, purchaseToken: string) {
-  const { data } = await publisher.purchases.subscriptionsv2.get({
+async function verifyAndApplySubscription(
+  uid: string,
+  productId: string,
+  purchaseToken: string,
+  allowPlanChange = false,
+) {
+  const { data } = await getPublisher().purchases.subscriptionsv2.get({
     packageName: PACKAGE_NAME,
     token: purchaseToken,
   });
@@ -34,9 +67,11 @@ async function verifyAndApplySubscription(uid: string, productId: string, purcha
     throw new ApiError("permission-denied", "This purchase belongs to a different Glyph account.");
   }
 
-  const lineItem = data.lineItems?.find((item) => item.productId === productId);
-  if (!lineItem) throw new ApiError("permission-denied", "The purchase does not match this Glyph plan.");
+  const lineItem = data.lineItems?.find((item) => item.productId === productId)
+    ?? (allowPlanChange ? data.lineItems?.find((item) => typeof item.productId === "string" && PRODUCT_IDS.has(item.productId)) : undefined);
+  if (!lineItem?.productId) throw new ApiError("permission-denied", "The purchase does not match this Glyph plan.");
 
+  const resolvedProductId = lineItem.productId;
   const expiresAtMillis = lineItem.expiryTime ? Date.parse(lineItem.expiryTime) : 0;
   const state = data.subscriptionState ?? "SUBSCRIPTION_STATE_UNSPECIFIED";
   const paidState = state === "SUBSCRIPTION_STATE_ACTIVE" ||
@@ -47,7 +82,7 @@ async function verifyAndApplySubscription(uid: string, productId: string, purcha
   await db.collection("users").doc(uid).set({
     premium: {
       active,
-      productId,
+      productId: resolvedProductId,
       expiresAtMillis: Number.isFinite(expiresAtMillis) ? expiresAtMillis : 0,
       subscriptionState: state,
       verifiedAt: FieldValue.serverTimestamp(),
@@ -55,13 +90,13 @@ async function verifyAndApplySubscription(uid: string, productId: string, purcha
   }, { merge: true });
   await db.collection("billingTokens").doc(createHash("sha256").update(purchaseToken).digest("hex")).set({
     uid,
-    productId,
+    productId: resolvedProductId,
     updatedAt: FieldValue.serverTimestamp(),
   });
 
   return {
     active,
-    productId,
+    productId: resolvedProductId,
     expiresAtMillis: Number.isFinite(expiresAtMillis) ? expiresAtMillis : 0,
     subscriptionState: state,
   };
@@ -105,6 +140,11 @@ export async function processPlaySubscriptionNotification(body: Record<string, u
   const { uid, productId } = tokenSnapshot.data() ?? {};
   if (typeof uid !== "string" || typeof productId !== "string" || !PRODUCT_IDS.has(productId)) return { ignored: true };
 
-  await verifyAndApplySubscription(uid, productId, purchaseToken);
-  return { processed: true };
+  try {
+    await verifyAndApplySubscription(uid, productId, purchaseToken, true);
+    return { processed: true };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError("internal", "Google Play could not process this subscription notification.");
+  }
 }

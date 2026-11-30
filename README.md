@@ -24,10 +24,12 @@ The Android API base is `https://glyph-api-six.vercel.app/api`. To override it f
 ## Required Vercel environment variables
 
 - `FIREBASE_PROJECT_ID=glyph-48c66`
-- `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON for a dedicated Firebase service account with only the Firestore and Firebase Auth permissions this API needs.
+- `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` (or `FIREBASE_SERVICE_ACCOUNT_JSON`): individual fields or JSON for a dedicated Firebase service account with only the Firestore and Firebase Auth permissions this API needs.
 - `CRON_SECRET`: long random secret for the optional scheduled reconciliation endpoint.
 - `PLAY_RTDN_OIDC_AUDIENCE` and `PLAY_RTDN_SERVICE_ACCOUNT`: Google OIDC audience and service-account email configured on the Play RTDN Pub/Sub push subscription.
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: service account authorized for the Google Play Developer API and granted access to this app in Play Console. It can be the Firebase service-account JSON only if that account has also been explicitly granted the Play permissions.
+
+If Vercel logs report “Could not load the default credentials”, add `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` (or `FIREBASE_SERVICE_ACCOUNT_JSON`) under Project Settings → Environment Variables as Secrets for Production (and Preview if used), then redeploy; Vercel applies environment changes to new deployments. Never paste the key into chat or commit it.
 
 Add secrets in Vercel Project Settings → Environment Variables. Never commit service-account JSON or `.env` files.
 
@@ -41,7 +43,7 @@ The CLI must be logged into the Vercel account that owns `glyph-api-six` before 
 npm ci
 npm run build
 $env:FIREBASE_PROJECT_ID = 'glyph-48c66'
-$env:GOOGLE_APPLICATION_CREDENTIALS = 'C:\path\to\local-service-account.json'
+# Local .env sets FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY
 $env:CRON_SECRET = 'local-only-secret'
 npm start
 ```
@@ -65,4 +67,7 @@ Do not commit local credential files.
 - Service-authenticated: `POST /api/internal/reconcile` and `POST /api/billing/play-notifications`
 
 All player routes require `Authorization: Bearer <Firebase ID token>`. The API never trusts a uid supplied in the JSON body.
+
+
+
 

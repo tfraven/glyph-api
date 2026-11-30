@@ -1,6 +1,7 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getAuth } from "firebase-admin/auth";
-import "./firebase.js";
+import { firebaseAdminCredentialsConfigured, firebaseAdminCredentialsError } from "./firebase.js";
 import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode, type ApiRequest } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
@@ -38,38 +39,80 @@ function respond(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
+function parseJsonObject(raw: string): Record<string, unknown> {
+  if (raw.length === 0) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new ApiError("invalid-argument", "Request body must contain valid JSON.");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError("invalid-argument", "Request body must be a JSON object.");
+  }
+  return value as Record<string, unknown>;
+}
+
 function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const existingBody = (req as IncomingMessage & { body?: unknown }).body;
-    if (existingBody && typeof existingBody === "object" && !Array.isArray(existingBody)) {
-      resolve(existingBody as Record<string, unknown>);
-      return;
+  const reqWithBody = req as IncomingMessage & { body?: unknown };
+  if ("body" in reqWithBody && reqWithBody.body !== undefined) {
+    const existingBody = reqWithBody.body;
+    if (existingBody === null || existingBody === "") return Promise.resolve({});
+    if (typeof existingBody === "string") return Promise.resolve().then(() => parseJsonObject(existingBody));
+    if (Buffer.isBuffer(existingBody)) return Promise.resolve().then(() => parseJsonObject(existingBody.toString("utf8")));
+    if (typeof existingBody === "object" && !Array.isArray(existingBody)) {
+      return Promise.resolve(existingBody as Record<string, unknown>);
     }
+    return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
+  }
+  if (req.readableEnded) return Promise.resolve({});
+
+  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
     req.on("data", (chunk: Buffer) => {
+      if (settled) return;
       total += chunk.length;
       if (total > 1_048_576) {
-        reject(new ApiError("resource-exhausted", "Request body is too large."));
+        fail(new ApiError("resource-exhausted", "Request body is too large."));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (chunks.length === 0) return resolve({});
+      if (settled) return;
+      settled = true;
       try {
-        const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        if (!value || typeof value !== "object" || Array.isArray(value)) {
-          throw new ApiError("invalid-argument", "Request body must be a JSON object.");
-        }
-        resolve(value as Record<string, unknown>);
+        resolve(parseJsonObject(chunks.length === 0 ? "" : Buffer.concat(chunks).toString("utf8")));
       } catch (error) {
-        reject(error instanceof ApiError ? error : new ApiError("invalid-argument", "Request body must contain valid JSON."));
+        reject(error);
       }
     });
-    req.on("error", reject);
+    req.on("aborted", () => fail(new ApiError("invalid-argument", "Request body was aborted.")));
+    req.on("error", fail);
   });
+}
+
+function decodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new ApiError("invalid-argument", "Invalid route parameter.");
+  }
+}
+
+function secretsEqual(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a).digest();
+  const hashB = createHash("sha256").update(b).digest();
+  return timingSafeEqual(hashA, hashB);
 }
 
 function bearer(req: IncomingMessage): string | null {
@@ -115,10 +158,17 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   const path = url.pathname.replace(/\/$/, "") || "/";
 
   if (method === "GET" && path === "/api/health") return respond(res, 200, { status: "ok" });
+  if (!firebaseAdminCredentialsConfigured) {
+    throw new ApiError(
+      "unavailable",
+      firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_SERVICE_ACCOUNT_JSON in Vercel and redeploy."
+    );
+  }
 
   if (method === "POST" && path === "/api/internal/reconcile") {
     const cronSecret = process.env.CRON_SECRET;
-    if (!cronSecret || bearer(req) !== cronSecret) {
+    const token = bearer(req);
+    if (!cronSecret || !token || !secretsEqual(token, cronSecret)) {
       throw new ApiError("unauthenticated", "Cron authentication failed.");
     }
     await reconcileCustomMatches();
@@ -130,8 +180,8 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
     return respond(res, 200, await processPlaySubscriptionNotification(body));
   }
 
-  const body = await readJson(req);
   const uid = await requireFirebaseUid(req);
+  const body = await readJson(req);
   const request = apiRequest(uid, body);
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
@@ -144,23 +194,23 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
 
   let match = /^\/api\/social\/friend-requests\/([^/]+)\/response$/.exec(path);
   if ((method === "POST" || method === "PATCH") && match) {
-    return respond(res, 200, await respondFriendRequest(apiRequest(uid, body, { senderUid: decodeURIComponent(match[1]!) })));
+    return respond(res, 200, await respondFriendRequest(apiRequest(uid, body, { senderUid: decodeParam(match[1]!) })));
   }
   match = /^\/api\/social\/friends\/([^/]+)$/.exec(path);
   if (method === "DELETE" && match) {
-    return respond(res, 200, await removeFriend(apiRequest(uid, body, { friendUid: decodeURIComponent(match[1]!) })));
+    return respond(res, 200, await removeFriend(apiRequest(uid, body, { friendUid: decodeParam(match[1]!) })));
   }
   match = /^\/api\/social\/blocks\/([^/]+)$/.exec(path);
   if (method === "PUT" && match) {
-    return respond(res, 200, await blockPlayer(apiRequest(uid, body, { targetUid: decodeURIComponent(match[1]!) })));
+    return respond(res, 200, await blockPlayer(apiRequest(uid, body, { targetUid: decodeParam(match[1]!) })));
   }
   match = /^\/api\/matches\/duel-challenges\/([^/]+)\/response$/.exec(path);
   if ((method === "POST" || method === "PATCH") && match) {
-    return respond(res, 200, await respondDuelChallenge(apiRequest(uid, body, { challengeId: decodeURIComponent(match[1]!) })));
+    return respond(res, 200, await respondDuelChallenge(apiRequest(uid, body, { challengeId: decodeParam(match[1]!) })));
   }
   match = /^\/api\/matches\/([^/]+)\/(join|ready|start|guesses|expire|leave|advance)$/.exec(path);
   if (match) {
-    const matchId = decodeURIComponent(match[1]!);
+    const matchId = decodeParam(match[1]!);
     const action = match[2];
     const matchRequest = apiRequest(uid, body, { matchId });
     if (action === "join" && method === "POST") return respond(res, 200, await joinCustomMatch(matchRequest));
@@ -183,4 +233,5 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
     respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
   });
 }
+
 

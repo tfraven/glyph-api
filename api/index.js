@@ -5,12 +5,13 @@ export default function handler(req, res) {
   const route = url.searchParams.get("__glyph_route");
 
   if (route !== null) {
-    const segments = route.split("/");
+    const normalizedRoute = route.replace(/^\/+|\/+$/g, "");
+    const segments = normalizedRoute === "" ? [] : normalizedRoute.split("/");
     const safeRoute = segments.length > 0
-      && segments.every((segment) => /^[A-Za-z0-9_.-]+$/.test(segment) && segment !== "." && segment !== "..");
+      && segments.every((segment) => /^[A-Za-z0-9_.:@~-]+$/.test(segment) && segment !== "." && segment !== "..");
 
     if (safeRoute) {
-      url.pathname = "/api/" + route;
+      url.pathname = "/api/" + segments.map((segment) => encodeURIComponent(segment)).join("/");
       url.searchParams.delete("__glyph_route");
       req.url = url.pathname + url.search;
     }

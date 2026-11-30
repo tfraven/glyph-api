@@ -1,3 +1,7 @@
 node_modules
 dist
+.git
+.env*
 npm-debug.log
+service-account*.json
+tests
