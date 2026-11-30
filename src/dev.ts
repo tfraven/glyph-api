@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { handleRequest } from "./server.js";
+import { handleRequest } from "./router.js";
 
 const port = Number(process.env.PORT ?? 8080);
 createServer((req, res) => { void handleRequest(req, res); }).listen(port, "0.0.0.0", () => {

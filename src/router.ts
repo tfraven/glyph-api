@@ -184,7 +184,3 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
   });
 }
 
-/** Default Node handler for Vercel configurations that point directly at server.js. */
-export default function vercelHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  return handleRequest(req, res);
-}

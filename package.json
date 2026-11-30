@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "node": ">=22 <25" },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.cjs",
+    "build": "node scripts/clean-dist.cjs && tsc -p tsconfig.json && node scripts/copy-assets.cjs",
     "start": "node dist/dev.js",
     "check": "tsc -p tsconfig.json --noEmit"
   },

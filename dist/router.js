@@ -3,7 +3,7 @@ import "./firebase.js";
 import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
-import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
+import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
 function respond(res, status, payload) {
@@ -114,6 +114,8 @@ async function dispatch(req, res) {
         return respond(res, 200, await changeGlyphUsername(request));
     if (method === "POST" && path === "/api/social/friend-requests")
         return respond(res, 200, await sendFriendRequest(request));
+    if (method === "POST" && path === "/api/matches/reconcile")
+        return respond(res, 200, await reconcilePlayerMatches(request));
     if (method === "POST" && path === "/api/matches/lobbies")
         return respond(res, 200, await createCustomLobby(request));
     if (method === "POST" && path === "/api/matches/duel-challenges")
@@ -169,8 +171,4 @@ export async function handleRequest(req, res) {
             console.error("Glyph API request failed", error);
         respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
     });
-}
-/** Default Node handler for Vercel configurations that point directly at server.js. */
-export default function vercelHandler(req, res) {
-    return handleRequest(req, res);
 }

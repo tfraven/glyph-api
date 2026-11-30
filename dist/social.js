@@ -824,14 +824,31 @@ export async function advanceMatchRound(request) {
     });
     return { advanced: true };
 }
+/** Reconciles only matches visible to the signed-in player (used on active-client heartbeats). */
+export async function reconcilePlayerMatches(request) {
+    const uid = requireUid(request);
+    const rawIds = request.data?.matchIds;
+    if (!Array.isArray(rawIds) || rawIds.length > 20 || rawIds.some((id) => typeof id !== "string" || id.length > 128)) {
+        throw new HttpsError("invalid-argument", "The match list is invalid.");
+    }
+    const matchIds = [...new Set(rawIds)];
+    const snapshots = await Promise.all(matchIds.map((id) => matchRef(id).get()));
+    if (snapshots.some((match) => match.exists && !match.get("participantUids").includes(uid))) {
+        throw new HttpsError("permission-denied", "You are not a participant in every requested match.");
+    }
+    await reconcileCustomMatches(matchIds);
+    return { reconciled: snapshots.filter((match) => match.exists).length };
+}
 /** Server clock fallback: settle expired/disconnected rounds even when every client is closed. */
-export async function reconcileCustomMatches() {
+export async function reconcileCustomMatches(matchIds) {
     const now = Date.now();
-    const matches = await db.collection("matches")
-        .where("status", "in", ["IN_PROGRESS", "ROUND_COMPLETE"])
-        .limit(100)
-        .get();
-    for (const matchDocument of matches.docs) {
+    const matches = matchIds === undefined
+        ? (await db.collection("matches")
+            .where("status", "in", ["IN_PROGRESS", "ROUND_COMPLETE"])
+            .limit(100)
+            .get()).docs
+        : await Promise.all([...new Set(matchIds)].slice(0, 20).map((id) => matchRef(id).get()));
+    for (const matchDocument of matches) {
         await db.runTransaction(async (tx) => {
             const snap = await tx.get(matchDocument.ref);
             if (!snap.exists)
