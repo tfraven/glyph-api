@@ -570,7 +570,10 @@ export async function joinCustomMatch(request: ApiRequest) {
     if (!current) throw new HttpsError("permission-denied", "You are not invited to this lobby.");
     // Membership is authoritative. Inbox delivery can be delayed, dismissed or retried;
     // requiring its document here made a valid invitation fail on duplicate taps.
-    if (current.joined) return;
+    if (current.joined) {
+      tx.delete(inboxRef(uid).doc(`lobby_${matchId}`));
+      return;
+    }
     if (!current.active) throw new HttpsError("failed-precondition", "You declined this lobby invitation.");
     members[uid] = { ...current, username: name, joined: true, ready: false };
     tx.update(ref, { members, updatedAt: FieldValue.serverTimestamp() });

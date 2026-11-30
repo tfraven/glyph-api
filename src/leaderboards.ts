@@ -118,9 +118,18 @@ export async function getGlyphLeaderboard(request: ApiRequest) {
   } else if (category === "friends") {
     const friendDocs = await db.collection("users").doc(uid).collection("friends").get();
     const friendIds = [...new Set([uid, ...friendDocs.docs.map((doc) => doc.id)])].slice(0, 101);
-    const snapshots = await Promise.all(friendIds.map((friendUid) => db.collection("leaderboardStats").doc(friendUid).get()));
-    rows = snapshots.map((doc) => leaderboardRow(doc.id, doc.data() ?? {}, "dailyWins"))
-      .filter((row): row is AnyData => row !== null);
+    rows = (await Promise.all(friendIds.map(async (friendUid) => {
+      const stats = await db.collection("leaderboardStats").doc(friendUid).get();
+      if (stats.exists) return leaderboardRow(friendUid, stats.data()!, "dailyWins");
+      const [daily, profile] = await Promise.all([
+        db.collection("dailyLeaderboard").doc(friendUid).get(),
+        db.collection("publicProfiles").doc(friendUid).get(),
+      ]);
+      if (!daily.exists) return null;
+      return leaderboardRow(friendUid, {
+        ...daily.data(), photoUrl: profile.get("photoUrl") ?? null,
+      }, "wins");
+    }))).filter((row): row is AnyData => row !== null);
   } else if (category === "monthly") {
     const snap = await db.collection("monthlyLeaderboards").doc(monthKey).collection("players")
       .orderBy("wins", "desc").limit(100).get();

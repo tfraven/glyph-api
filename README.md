@@ -54,6 +54,8 @@ Do not commit local credential files.
 
 - `POST /api/social/username`
 - `POST /api/social/profile/photo`
+- `POST /api/leaderboards/sync`
+- `GET /api/leaderboards/{daily|monthly|overall|friends|duels}`
 - `POST /api/social/friend-requests`
 - `POST|PATCH /api/social/friend-requests/:senderUid/response`
 - `DELETE /api/social/friends/:friendUid`
@@ -70,6 +72,8 @@ Do not commit local credential files.
 All player routes require `Authorization: Bearer <Firebase ID token>`. The API never trusts a uid supplied in the JSON body.
 
 Friend duels are single-round matches. Custom lobbies remain best-of-five.
+
+Lobby joins are idempotent and use match membership as the source of truth, so a delayed inbox update or retried tap does not invalidate a valid invite. Duel acceptance returns the existing match when the client retries after a network timeout. Outgoing invites are rate limited to 12 recipients per 10 minutes, three invitations per friend per day, and a one-minute per-friend cooldown. Leaderboard projections are refreshed from the signed-in player's saved Daily game history; Endless games are excluded from ranked boards.
 
 
 
