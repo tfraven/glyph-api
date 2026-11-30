@@ -324,6 +324,7 @@ export async function sendFriendRequest(request: ApiRequest) {
   await db.runTransaction(async (tx) => {
     const pending = await tx.get(requestRef);
     if (pending.exists) throw new HttpsError("already-exists", "A friend request is already pending.");
+    await reserveInvitationLimits(tx, uid, [target], Date.now());
     tx.set(requestRef, { uid, username: senderName, createdAt: FieldValue.serverTimestamp(), status: "PENDING" });
     tx.set(inboxDocument, {
       id: `friend_${uid}`, kind: "FRIEND_REQUEST", fromUid: uid, fromUsername: senderName,
@@ -559,10 +560,13 @@ export async function joinCustomMatch(request: ApiRequest) {
   const uid = requireUid(request);
   const matchId = idField(request.data, "matchId");
   const ref = matchRef(matchId);
+  const invitationRef = inboxRef(uid).doc(`lobby_${matchId}`);
   const name = await profileUsername(uid);
+  const now = Date.now();
+  let expired = false;
   await db.runTransaction(async (tx) => {
-    const matchSnap = await tx.get(ref);
-    if (!matchSnap.exists || matchSnap.get("type") !== "LOBBY" || matchSnap.get("status") !== "WAITING") {
+    const [matchSnap, invitationSnap] = await Promise.all([tx.get(ref), tx.get(invitationRef)]);
+    if (!matchSnap.exists || matchSnap.get("type") !== "LOBBY") {
       throw new HttpsError("not-found", "This lobby invitation is no longer available.");
     }
     const members = (matchSnap.get("members") ?? {}) as Record<string, Member>;
@@ -571,14 +575,24 @@ export async function joinCustomMatch(request: ApiRequest) {
     // Membership is authoritative. Inbox delivery can be delayed, dismissed or retried;
     // requiring its document here made a valid invitation fail on duplicate taps.
     if (current.joined) {
-      tx.delete(inboxRef(uid).doc(`lobby_${matchId}`));
+      tx.delete(invitationRef);
       return;
     }
     if (!current.active) throw new HttpsError("failed-precondition", "You declined this lobby invitation.");
+    if (matchSnap.get("status") !== "WAITING") {
+      throw new HttpsError("failed-precondition", "This lobby has already started.");
+    }
+    if (invitationSnap.exists && Number(invitationSnap.get("expiresAtMillis") ?? 0) > 0 &&
+      Number(invitationSnap.get("expiresAtMillis")) <= now) {
+      tx.delete(invitationRef);
+      expired = true;
+      return;
+    }
     members[uid] = { ...current, username: name, joined: true, ready: false };
     tx.update(ref, { members, updatedAt: FieldValue.serverTimestamp() });
-    tx.delete(inboxRef(uid).doc(`lobby_${matchId}`));
+    tx.delete(invitationRef);
   });
+  if (expired) throw new HttpsError("not-found", "This lobby invitation has expired.");
   return { joined: true };
 }
 
@@ -643,7 +657,8 @@ export async function startCustomMatch(request: ApiRequest) {
   const notJoinedUids = invitedUids.filter((playerUid) => !participantUids.includes(playerUid));
   notJoinedUids
     .forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`lobby_${matchId}`)));
-  if (notJoinedUids.length > 0) await removedInvites.commit();
+  invitedUids.forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`duel_match_${matchId}`)));
+  if (notJoinedUids.length > 0 || invitedUids.length > 0) await removedInvites.commit();
   return { started: true };
 }
 
