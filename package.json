@@ -5,7 +5,7 @@
   "engines": { "node": ">=22 <25" },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.cjs",
-    "start": "node dist/server.js",
+    "start": "node dist/dev.js",
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
