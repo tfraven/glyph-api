@@ -181,3 +181,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
     respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
   });
 }
+
+/** Default Node handler for Vercel configurations that point directly at server.js. */
+export default function vercelHandler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  return handleRequest(req, res);
+}
