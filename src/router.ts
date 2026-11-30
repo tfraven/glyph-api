@@ -21,6 +21,7 @@ import {
   sendDuelChallenge,
   sendFriendRequest,
   setGlyphPresence,
+  syncPublicProfilePhoto,
   setMatchReady,
   startCustomMatch,
   submitMatchGuess,
@@ -185,6 +186,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   const request = apiRequest(uid, body);
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
+  if (method === "POST" && path === "/api/social/profile/photo") return respond(res, 200, await syncPublicProfilePhoto(request));
   if (method === "POST" && path === "/api/social/friend-requests") return respond(res, 200, await sendFriendRequest(request));
   if (method === "POST" && path === "/api/matches/reconcile") return respond(res, 200, await reconcilePlayerMatches(request));
   if (method === "POST" && path === "/api/matches/lobbies") return respond(res, 200, await createCustomLobby(request));
