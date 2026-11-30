@@ -9,9 +9,11 @@ import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import {
   advanceMatchRound,
   blockPlayer,
+  cancelQuickMatch,
   changeGlyphUsername,
   createCustomLobby,
   expireMatchRound,
+  getQuickMatchStatus,
   joinCustomMatch,
   leaveCustomMatch,
   reconcileCustomMatches,
@@ -25,6 +27,7 @@ import {
   syncPublicProfilePhoto,
   setMatchReady,
   startCustomMatch,
+  startQuickMatch,
   submitMatchGuess,
 } from "./social.js";
 
@@ -197,6 +200,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (method === "POST" && path === "/api/matches/reconcile") return respond(res, 200, await reconcilePlayerMatches(request));
   if (method === "POST" && path === "/api/matches/lobbies") return respond(res, 200, await createCustomLobby(request));
   if (method === "POST" && path === "/api/matches/duel-challenges") return respond(res, 200, await sendDuelChallenge(request));
+  if (method === "POST" && path === "/api/matches/quick-match") return respond(res, 200, await startQuickMatch(request));
+  if (method === "GET" && path === "/api/matches/quick-match/status") return respond(res, 200, await getQuickMatchStatus(request));
+  if (method === "POST" && path === "/api/matches/quick-match/cancel") return respond(res, 200, await cancelQuickMatch(request));
   if (method === "POST" && path === "/api/billing/verify") return respond(res, 200, await verifyGlyphSubscription(request));
   if (method === "PUT" && path === "/api/social/presence") return respond(res, 200, await setGlyphPresence(request));
 

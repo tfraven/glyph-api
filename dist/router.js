@@ -5,7 +5,7 @@ import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
-import { advanceMatchRound, blockPlayer, changeGlyphUsername, createCustomLobby, expireMatchRound, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, submitMatchGuess, } from "./social.js";
+import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
 function respond(res, status, payload) {
@@ -180,6 +180,12 @@ async function dispatch(req, res) {
         return respond(res, 200, await createCustomLobby(request));
     if (method === "POST" && path === "/api/matches/duel-challenges")
         return respond(res, 200, await sendDuelChallenge(request));
+    if (method === "POST" && path === "/api/matches/quick-match")
+        return respond(res, 200, await startQuickMatch(request));
+    if (method === "GET" && path === "/api/matches/quick-match/status")
+        return respond(res, 200, await getQuickMatchStatus(request));
+    if (method === "POST" && path === "/api/matches/quick-match/cancel")
+        return respond(res, 200, await cancelQuickMatch(request));
     if (method === "POST" && path === "/api/billing/verify")
         return respond(res, 200, await verifyGlyphSubscription(request));
     if (method === "PUT" && path === "/api/social/presence")

@@ -22,6 +22,8 @@ const MAX_INVITES_PER_WINDOW = 12;
 const MAX_INVITES_PER_FRIEND_PER_DAY = 3;
 const INVITE_COOLDOWN_MS = 60 * 1000;
 const INVITE_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const QUICK_MATCH_WAIT_MS = 10 * 60 * 1000;
+const QUICK_MATCH_MAX_WAITERS = 80;
 const RESERVED_USERNAMES = new Set([
   "admin", "administrator", "support", "moderator", "mod", "staff", "official",
   "glyph", "glyphplus", "system", "help", "leaderboard", "null", "undefined",
@@ -115,6 +117,8 @@ function requestsRef(uid: string) { return userRef(uid).collection("friendReques
 function inboxRef(uid: string) { return userRef(uid).collection("inbox"); }
 function blocksRef(uid: string) { return userRef(uid).collection("blocks"); }
 function matchRef(id: string) { return db.collection("matches").doc(id); }
+function quickMatchTicketRef(uid: string) { return db.collection("quickMatchTickets").doc(uid); }
+function quickMatchQueueRef(key: string) { return db.collection("quickMatchQueues").doc(key); }
 function invitationLimitRef(uid: string) { return db.collection("socialInvitationLimits").doc(uid); }
 function playerRef(matchId: string, round: number, uid: string) {
   return matchRef(matchId).collection("rounds").doc(String(round)).collection("players").doc(uid);
@@ -497,6 +501,136 @@ export async function sendDuelChallenge(request: ApiRequest) {
     });
   });
   return { challengeId: challenge.id };
+}
+
+type QuickMatchWaiter = { uid: string; username: string; queuedAtMillis: number; expiresAtMillis: number };
+
+function quickMatchKey(ranked: boolean, timerSeconds: number): string {
+  return `${ranked ? "ranked" : "custom"}_${timerSeconds}`;
+}
+
+/**
+ * Joins an authenticated player to a single transaction-serialized queue. The queue is
+ * partitioned by ranked/custom stakes and timer so players only meet opponents who agreed
+ * to the same match conditions. Both tickets and the duel are committed atomically.
+ */
+export async function startQuickMatch(request: ApiRequest) {
+  const uid = requireUid(request);
+  const ranked = request.data?.ranked === true;
+  const timerSeconds = Number(request.data?.timerSeconds);
+  if (!VALID_TIMERS.has(timerSeconds)) throw new HttpsError("invalid-argument", "Choose a 1, 2, or 5 minute timer.");
+  const username = await profileUsername(uid);
+  const key = quickMatchKey(ranked, timerSeconds);
+  const ticketRef = quickMatchTicketRef(uid);
+  const queueRef = quickMatchQueueRef(key);
+  const newMatchRef = db.collection("matches").doc();
+  const now = Date.now();
+  let response: { status: string; matchId?: string } = { status: "WAITING" };
+
+  await db.runTransaction(async (tx) => {
+    const ticketSnap = await tx.get(ticketRef);
+    const ticket = ticketSnap.data();
+    if (ticket?.status === "WAITING" && ticket.queueKey === key && millis(ticket.expiresAtMillis) > now) {
+      response = { status: "WAITING" };
+      return;
+    }
+    if (ticket?.status === "MATCHED" && typeof ticket.matchId === "string") {
+      const previousMatch = await tx.get(matchRef(ticket.matchId));
+      if (previousMatch.exists && !["COMPLETE", "CANCELLED"].includes(String(previousMatch.get("status")))) {
+        response = { status: "MATCHED", matchId: ticket.matchId };
+        return;
+      }
+    }
+
+    const queueSnap = await tx.get(queueRef);
+    const waiters = (Array.isArray(queueSnap.get("waiting")) ? queueSnap.get("waiting") : []) as QuickMatchWaiter[];
+    const available = waiters.filter((entry) => entry.uid !== uid && entry.expiresAtMillis > now);
+    let opponent: QuickMatchWaiter | undefined;
+    for (const candidate of available) {
+      const [blockedByCurrent, blockedByCandidate] = await Promise.all([
+        tx.get(blocksRef(uid).doc(candidate.uid)),
+        tx.get(blocksRef(candidate.uid).doc(uid)),
+      ]);
+      if (!blockedByCurrent.exists && !blockedByCandidate.exists) {
+        opponent = candidate;
+        break;
+      }
+    }
+
+    if (opponent) {
+      const members = [member(uid, username, true, false), member(opponent.uid, opponent.username, true, false)];
+      tx.set(newMatchRef, matchPayload(newMatchRef.id, "DUEL", ranked, timerSeconds, uid, members, "WAITING"));
+      for (const player of members) {
+        tx.set(inboxRef(player.uid).doc(`duel_match_${newMatchRef.id}`), {
+          id: `duel_match_${newMatchRef.id}`, kind: "MATCH_READY", matchId: newMatchRef.id,
+          fromUid: player.uid === uid ? opponent.uid : uid,
+          fromUsername: player.uid === uid ? opponent.username : username,
+          timerSeconds, ranked, createdAt: FieldValue.serverTimestamp(), status: "PENDING",
+        });
+        tx.set(quickMatchTicketRef(player.uid), {
+          uid: player.uid, status: "MATCHED", matchId: newMatchRef.id, queueKey: key,
+          ranked, timerSeconds, updatedAt: FieldValue.serverTimestamp(), expiresAtMillis: now + QUICK_MATCH_WAIT_MS,
+        });
+      }
+      tx.set(queueRef, {
+        key, waiting: waiters.filter((entry) => entry.uid !== opponent!.uid && entry.uid !== uid && entry.expiresAtMillis > now),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      response = { status: "MATCHED", matchId: newMatchRef.id };
+      return;
+    }
+
+    const remaining = waiters.filter((entry) => entry.uid !== uid && entry.expiresAtMillis > now);
+    if (remaining.length >= QUICK_MATCH_MAX_WAITERS) {
+      throw new HttpsError("resource-exhausted", "The matchmaking queue is busy. Please try again shortly.");
+    }
+    remaining.push({ uid, username, queuedAtMillis: now, expiresAtMillis: now + QUICK_MATCH_WAIT_MS });
+    tx.set(queueRef, { key, waiting: remaining, updatedAt: FieldValue.serverTimestamp() });
+    tx.set(ticketRef, {
+      uid, status: "WAITING", queueKey: key, ranked, timerSeconds,
+      queuedAtMillis: now, expiresAtMillis: now + QUICK_MATCH_WAIT_MS, updatedAt: FieldValue.serverTimestamp(),
+    });
+    response = { status: "WAITING" };
+  });
+  return response;
+}
+
+export async function getQuickMatchStatus(request: ApiRequest) {
+  const uid = requireUid(request);
+  const ticket = await quickMatchTicketRef(uid).get();
+  if (!ticket.exists) return { status: "IDLE" };
+  const data = ticket.data()!;
+  if (data.status === "WAITING" && millis(data.expiresAtMillis) <= Date.now()) return { status: "EXPIRED" };
+  return { status: String(data.status ?? "IDLE"), matchId: typeof data.matchId === "string" ? data.matchId : null };
+}
+
+export async function cancelQuickMatch(request: ApiRequest) {
+  const uid = requireUid(request);
+  const ticketRef = quickMatchTicketRef(uid);
+  let response: { status: string; matchId?: string } = { status: "IDLE" };
+  await db.runTransaction(async (tx) => {
+    const ticketSnap = await tx.get(ticketRef);
+    if (!ticketSnap.exists) return;
+    const ticket = ticketSnap.data()!;
+    if (ticket.status !== "WAITING" || typeof ticket.queueKey !== "string") {
+      response = {
+        status: String(ticket.status ?? "IDLE"),
+        ...(typeof ticket.matchId === "string" ? { matchId: ticket.matchId } : {}),
+      };
+      return;
+    }
+    const queueRef = quickMatchQueueRef(ticket.queueKey);
+    const queueSnap = await tx.get(queueRef);
+    const waiters = (Array.isArray(queueSnap.get("waiting")) ? queueSnap.get("waiting") : []) as QuickMatchWaiter[];
+    tx.set(queueRef, {
+      key: ticket.queueKey,
+      waiting: waiters.filter((entry) => entry.uid !== uid),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(ticketRef, { ...ticket, status: "CANCELLED", updatedAt: FieldValue.serverTimestamp() });
+    response = { status: "CANCELLED" };
+  });
+  return response;
 }
 
 export async function respondDuelChallenge(request: ApiRequest) {
