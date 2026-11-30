@@ -1,12 +1,18 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "buildCommand": "",
   "outputDirectory": null,
   "functions": {
-    "api/[...route].ts": {
+    "api/index.js": {
       "includeFiles": "assets/*.bin",
       "maxDuration": 60
     }
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:route*",
+      "destination": "/api/index?__glyph_route=:route*"
+    }
+  ]
 }
