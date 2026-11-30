@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,9 @@ const ANSWERS = readWords("glyph-answers.bin");
 const ACCEPTED_GUESSES = readWords("glyph-guesses.bin");
 
 function readWords(file: string): Set<string> {
-  const bytes = readFileSync(join(moduleDirectory, "assets", file));
+  const projectAsset = join(process.cwd(), "assets", file);
+  const moduleAsset = join(moduleDirectory, "assets", file);
+  const bytes = readFileSync(existsSync(projectAsset) ? projectAsset : moduleAsset);
   return new Set(gunzipSync(bytes).toString("utf8").split(/\r?\n/)
     .map((word) => word.trim().toLowerCase())
     .filter((word) => /^[a-z]{5}$/.test(word)));

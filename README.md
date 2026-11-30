@@ -17,7 +17,7 @@ After setting the production environment variables below and checking the previe
 vercel deploy --prod
 ```
 
-The deployment URL is the API base. The Android build setting `glyphApiBaseUrl` should be set to `https://<your-vercel-domain>/api`.
+The Android API base is `https://glyph-api-six.vercel.app/api`. To override it for another deployment, build Android with `-PglyphApiBaseUrl=https://<your-vercel-domain>/api`.
 
 ## Required Vercel environment variables
 
@@ -30,6 +30,8 @@ The deployment URL is the API base. The Android build setting `glyphApiBaseUrl` 
 Add secrets in Vercel Project Settings → Environment Variables. Never commit service-account JSON or `.env` files.
 
 Vercel Cron is configured for every minute to settle expired or abandoned matches. Vercel Hobby allows only daily cron schedules; this one-minute match reconciler requires a Vercel plan that supports per-minute cron jobs. See the [Vercel Cron plan limits](https://vercel.com/docs/cron-jobs/usage-and-pricing).
+
+The CLI must be logged into the Vercel account that owns `glyph-api-six` before linking or deploying. Use `npx vercel login`, then `npx vercel link` and `npx vercel deploy --prod` from this directory.
 
 ## Local development
 

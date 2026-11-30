@@ -5,7 +5,7 @@
   "buildCommand": "npm run build",
   "functions": {
     "api/[...route].ts": {
-      "includeFiles": "dist/assets/*.bin",
+      "includeFiles": "assets/*.bin",
       "maxDuration": 60
     }
   },
