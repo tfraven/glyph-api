@@ -143,7 +143,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (method === "PUT" && path === "/api/social/presence") return respond(res, 200, await setGlyphPresence(request));
 
   let match = /^\/api\/social\/friend-requests\/([^/]+)\/response$/.exec(path);
-  if (method === "PATCH" && match) {
+  if ((method === "POST" || method === "PATCH") && match) {
     return respond(res, 200, await respondFriendRequest(apiRequest(uid, body, { senderUid: decodeURIComponent(match[1]!) })));
   }
   match = /^\/api\/social\/friends\/([^/]+)$/.exec(path);
@@ -155,7 +155,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
     return respond(res, 200, await blockPlayer(apiRequest(uid, body, { targetUid: decodeURIComponent(match[1]!) })));
   }
   match = /^\/api\/matches\/duel-challenges\/([^/]+)\/response$/.exec(path);
-  if (method === "PATCH" && match) {
+  if ((method === "POST" || method === "PATCH") && match) {
     return respond(res, 200, await respondDuelChallenge(apiRequest(uid, body, { challengeId: decodeURIComponent(match[1]!) })));
   }
   match = /^\/api\/matches\/([^/]+)\/(join|ready|start|guesses|expire|leave|advance)$/.exec(path);

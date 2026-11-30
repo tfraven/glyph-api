@@ -52,14 +52,14 @@ Do not commit local credential files.
 
 - `POST /api/social/username`
 - `POST /api/social/friend-requests`
-- `PATCH /api/social/friend-requests/:senderUid/response`
+- `POST|PATCH /api/social/friend-requests/:senderUid/response`
 - `DELETE /api/social/friends/:friendUid`
 - `PUT /api/social/blocks/:targetUid`
 - `PUT /api/social/presence`
 - `POST /api/matches/lobbies`
 - `POST /api/matches/reconcile`
 - `POST /api/matches/duel-challenges`
-- `PATCH /api/matches/duel-challenges/:challengeId/response`
+- `POST|PATCH /api/matches/duel-challenges/:challengeId/response`
 - `POST|PUT /api/matches/:matchId/{join|ready|start|guesses|expire|leave|advance}`
 - `POST /api/billing/verify`
 - Service-authenticated: `POST /api/internal/reconcile` and `POST /api/billing/play-notifications`
