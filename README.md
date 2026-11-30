@@ -62,6 +62,9 @@ Do not commit local credential files.
 - `PUT /api/social/blocks/:targetUid`
 - `PUT /api/social/presence`
 - `POST /api/matches/lobbies`
+- `POST /api/matches/quick-match` with `{ ranked, timerSeconds }` to join a queue
+- `GET /api/matches/quick-match/status` to poll the caller's queue ticket
+- `POST /api/matches/quick-match/cancel` to leave a waiting queue
 - `POST /api/matches/reconcile`
 - `POST /api/matches/duel-challenges`
 - `POST|PATCH /api/matches/duel-challenges/:challengeId/response`
@@ -72,6 +75,8 @@ Do not commit local credential files.
 All player routes require `Authorization: Bearer <Firebase ID token>`. The API never trusts a uid supplied in the JSON body.
 
 Friend duels are single-round matches. Custom lobbies remain best-of-five.
+
+Quick matchmaking pairs only players who selected the same ranked/custom rules and round timer. Queue matching, match creation, both player tickets, and room notifications are committed in one Firestore transaction. Waiting tickets expire after ten minutes; direct clients cannot read or write matchmaking queue documents.
 
 Lobby joins are idempotent and use match membership as the source of truth, so a delayed inbox update or retried tap does not invalidate a valid invite. Duel acceptance returns the existing match when the client retries after a network timeout. Outgoing invites are rate limited to 12 recipients per 10 minutes, three invitations per friend per day, and a one-minute per-friend cooldown. Leaderboard projections are refreshed from the signed-in player's saved Daily game history; Endless games are excluded from ranked boards.
 
