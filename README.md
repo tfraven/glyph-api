@@ -2,7 +2,7 @@
 
 This repository is the API project. The React website remains on Firebase Hosting and does not proxy or execute API code. Android calls this Vercel API with a Firebase Authentication ID token; the API verifies the token and uses Firebase Admin to perform trusted Firestore mutations. Android Firestore listeners remain for realtime reads.
 
-The Vercel function entry point is `api/[...route].ts`; request routing lives in `src/router.ts`. Keep the router module named `router.ts` because Vercel may interpret a `server.ts` file as a separate application server entry point.
+The Vercel function entry point is `api/[...route].ts`; request routing lives in `src/router.ts`. Keep the router module named `router.ts` because Vercel may interpret a `server.ts` file as a separate application server entry point. Vercel deploys the `/api` function directly and skips a static-site build; the compiled `dist/` files are checked in, so run `npm run build` and commit those outputs when changing API source files.
 
 ## Deploy
 
