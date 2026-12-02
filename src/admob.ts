@@ -4,18 +4,18 @@ export type AdMobSsvCallback = {
   signedData: string;
   signature: string;
   keyId: string;
-  customData: string;
-  userId: string;
-  adUnit: string;
-  rewardItem: string;
-  rewardAmount: number;
-  transactionId: string;
+  customData?: string;
+  userId?: string;
+  adUnit?: string;
+  rewardItem?: string;
+  rewardAmount?: number;
+  transactionId?: string;
 };
 
 /** Parses the raw query without re-encoding it; AdMob signs the original parameter order. */
 export function parseAdMobSsvQuery(query: string): AdMobSsvCallback {
   const segments = query.split("&");
-  if (segments.length < 8 || segments.some((segment) => segment.length === 0)) {
+  if (segments.length < 2 || segments.some((segment) => segment.length === 0 || !segment.includes("="))) {
     throw new Error("Malformed AdMob SSV query.");
   }
   const signatureSegment = segments.at(-2)!;
@@ -33,23 +33,29 @@ export function parseAdMobSsvQuery(query: string): AdMobSsvCallback {
     if (!value) throw new Error(`Missing AdMob SSV parameter: ${name}`);
     return value;
   };
-  const rewardAmount = Number(required("reward_amount"));
-  if (!Number.isSafeInteger(rewardAmount) || rewardAmount <= 0) throw new Error("Invalid AdMob reward amount.");
-  if (!/^\d+$/.test(required("key_id"))) throw new Error("Invalid AdMob key ID.");
-  if (!/^[A-Fa-f0-9]{16,128}$/.test(required("transaction_id"))) throw new Error("Invalid AdMob transaction ID.");
-  const userId = required("user_id");
-  if (userId.length > 128 || /[\\/\u0000-\u001f]/.test(userId)) throw new Error("Invalid AdMob user ID.");
+  const optional = (name: string): string | undefined => {
+    const value = params.get(name);
+    return value === null || value.length === 0 ? undefined : value;
+  };
+  const keyId = required("key_id");
+  if (!/^\d+$/.test(keyId)) throw new Error("Invalid AdMob key ID.");
+  const rewardAmountText = optional("reward_amount");
+  const rewardAmount = rewardAmountText && /^\d+$/.test(rewardAmountText)
+    ? Number(rewardAmountText)
+    : undefined;
 
   return {
     signedData: segments.slice(0, -2).join("&"),
     signature: required("signature"),
-    keyId: required("key_id"),
-    customData: required("custom_data"),
-    userId: required("user_id"),
-    adUnit: required("ad_unit"),
-    rewardItem: required("reward_item"),
-    rewardAmount,
-    transactionId: required("transaction_id"),
+    keyId,
+    customData: optional("custom_data"),
+    userId: optional("user_id"),
+    adUnit: optional("ad_unit"),
+    rewardItem: optional("reward_item"),
+    rewardAmount: rewardAmount !== undefined && Number.isSafeInteger(rewardAmount) && rewardAmount > 0
+      ? rewardAmount
+      : undefined,
+    transactionId: optional("transaction_id"),
   };
 }
 

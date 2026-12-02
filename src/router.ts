@@ -179,10 +179,15 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
 
   if (method === "GET" && path === "/api/health") return respond(res, 200, { status: "ok" });
   if (method === "GET" && path === "/api/ads/admob-ssv") {
+    const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
+    if (!rawQuery) return respond(res, 200, { status: "ready", credited: false });
+    const probeParams = new URLSearchParams(rawQuery);
+    if (!probeParams.has("signature") && !probeParams.has("key_id")) {
+      return respond(res, 200, { status: "ready", credited: false, verificationOnly: true });
+    }
     if (!firebaseAdminCredentialsConfigured) {
       throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing.");
     }
-    const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
     return respond(res, 200, await processAdMobSsv(rawQuery));
   }
   const version = parseApiVersionHeader(req.headers["x-glyph-api-version"]);

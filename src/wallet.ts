@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import "./firebase.js";
 import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot } from "firebase-admin/firestore";
 import { ApiError, type ApiRequest } from "./errors.js";
@@ -148,13 +148,34 @@ export async function processAdMobSsv(query: string) {
   if (!publicKey || !verifyAdMobSsvSignature(callback, publicKey)) {
     throw new ApiError("permission-denied", "The AdMob reward callback signature is invalid.");
   }
+
+  // AdMob's URL verification request can omit these optional fields. A signed
+  // callback without the app's one-time reward session is acknowledged but can
+  // never create or update a wallet.
+  const userId = callback.userId;
+  const customData = callback.customData;
+  const transactionId = callback.transactionId;
+  const canCredit = Boolean(
+    userId && userId.length <= 128 && !/[\\/\u0000-\u001f]/.test(userId) &&
+    customData && /^[A-Za-z0-9_-]{43}$/.test(customData) &&
+    transactionId && transactionId.length <= 256 && !/[\u0000-\u001f]/.test(transactionId) &&
+    callback.adUnit && callback.rewardItem && callback.rewardAmount !== undefined
+  );
+  if (!canCredit) return { credited: false, duplicate: false, verificationOnly: true };
+
   if (callback.rewardItem !== AD_REWARD_ITEM || callback.rewardAmount !== AD_REWARD_CREDITS || callback.adUnit !== AD_UNIT_ID) {
-    throw new ApiError("failed-precondition", "The AdMob reward does not match the configured Endless reward.");
+    return { credited: false, duplicate: false, verificationOnly: true };
   }
 
-  const session = db.collection("adRewardSessions").doc(callback.customData);
-  const wallet = walletRef(callback.userId);
-  const transaction = db.collection("adMobRewardTransactions").doc(callback.transactionId);
+  const session = db.collection("adRewardSessions").doc(customData!);
+  const wallet = walletRef(userId!);
+  // Preserve legacy hexadecimal document IDs; hash other opaque IDs so an ID
+  // containing Firestore's path separator cannot break transaction writes.
+  const transactionDocId = /^[A-Fa-f0-9]{16,128}$/.test(transactionId!)
+    ? transactionId!
+    : createHash("sha256").update(transactionId!).digest("hex");
+  const transaction = db.collection("adMobRewardTransactions")
+    .doc(transactionDocId);
   let duplicate = false;
   await db.runTransaction(async (tx) => {
     const [sessionSnapshot, transactionSnapshot, walletSnapshot] = await Promise.all([
@@ -164,7 +185,7 @@ export async function processAdMobSsv(query: string) {
       duplicate = true;
       return;
     }
-    if (!sessionSnapshot.exists || sessionSnapshot.get("uid") !== callback.userId ||
+    if (!sessionSnapshot.exists || sessionSnapshot.get("uid") !== userId ||
         sessionSnapshot.get("status") !== "PENDING" ||
         Number(sessionSnapshot.get("expiresAtMillis") ?? 0) < Date.now()) {
       throw new ApiError("failed-precondition", "The AdMob reward session is invalid or expired.");
@@ -178,8 +199,9 @@ export async function processAdMobSsv(query: string) {
     }, { merge: true });
     tx.update(session, { status: "REWARDED", transactionId: callback.transactionId, rewardedAt: FieldValue.serverTimestamp() });
     tx.create(transaction, {
-      uid: callback.userId,
-      sessionToken: callback.customData,
+      uid: userId,
+      sessionToken: customData,
+      transactionId,
       credits: AD_REWARD_CREDITS,
       createdAt: FieldValue.serverTimestamp(),
     });
