@@ -7,7 +7,7 @@ import { getAuth } from "firebase-admin/auth";
 import "./firebase.js";
 import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { ApiError as HttpsError, type ApiRequest } from "./errors.js";
-import { dailyGuessWasAlreadyUsed, shouldStartQuickMatchCountdown } from "./matchTransitions.js";
+import { guessWasAlreadyUsed, shouldStartQuickMatchCountdown } from "./matchTransitions.js";
 
 const db = getFirestore();
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
@@ -944,7 +944,7 @@ export async function submitMatchGuess(request: ApiRequest) {
     }
     if (progress.failed || progress.solved) throw new HttpsError("failed-precondition", "You have no guesses left this round.");
     if (oldGuesses.length >= 6) throw new HttpsError("resource-exhausted", "You have used all six guesses.");
-    if (oldGuesses.includes(guess)) throw new HttpsError("already-exists", "You already tried that word this round.");
+    if (guessWasAlreadyUsed(oldGuesses, guess)) throw new HttpsError("already-exists", "You already tried that word this round.");
     if (!secretSnap.exists) throw new HttpsError("internal", "The round word is unavailable.");
     const answer = String(secretSnap.get("answer"));
     const guesses = [...oldGuesses, guess];

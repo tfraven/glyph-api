@@ -7,7 +7,7 @@ import "./firebase.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { ApiError, type ApiRequest } from "./errors.js";
 import { normalizeDailyGuessSubmission } from "./dailyValidation.js";
-import { dailyGuessWasAlreadyUsed, dailyRequestWasAlreadyApplied } from "./matchTransitions.js";
+import { guessWasAlreadyUsed, dailyRequestWasAlreadyApplied } from "./matchTransitions.js";
 import { addVerifiedDailyResult } from "./leaderboardProjection.js";
 
 const db = getFirestore();
@@ -171,7 +171,7 @@ export async function submitDailyGuess(request: ApiRequest) {
     if (current?.solved === true || current?.failed === true || currentGuesses.length >= 6) {
       throw new ApiError("failed-precondition", "Today's Daily puzzle is already complete.");
     }
-    if (dailyGuessWasAlreadyUsed(currentGuesses, normalizedGuess)) {
+    if (guessWasAlreadyUsed(currentGuesses, normalizedGuess)) {
       throw new ApiError("already-exists", "You already tried that word today.");
     }
 

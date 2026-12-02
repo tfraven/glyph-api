@@ -10,7 +10,7 @@ import { handleRequest } from "../dist/router.js";
 import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "../dist/admob.js";
 import { normalizeDailyGuessSubmission } from "../dist/dailyValidation.js";
 import { addVerifiedDailyResult } from "../dist/leaderboardProjection.js";
-import { canFinalizeQuickMatchCountdown, dailyGuessWasAlreadyUsed, dailyRequestWasAlreadyApplied, shouldStartQuickMatchCountdown } from "../dist/matchTransitions.js";
+import { canFinalizeQuickMatchCountdown, guessWasAlreadyUsed, dailyRequestWasAlreadyApplied, shouldStartQuickMatchCountdown } from "../dist/matchTransitions.js";
 import { parseApiVersionHeader } from "../dist/router.js";
 import {
   advanceMatchRound,
@@ -125,8 +125,8 @@ test("Daily submissions ignore client supplied outcomes and reject repeated gues
     answer: "crane", won: true, verifiedDaily: true,
   });
   assert.deepEqual(submission, { guess: "crane", requestId: "11111111-1111-4111-8111-111111111111", date: "2026-12-02" });
-  assert.equal(dailyGuessWasAlreadyUsed(["crane"], "crane"), true);
-  assert.equal(dailyGuessWasAlreadyUsed(["crane"], "slate"), false);
+  assert.equal(guessWasAlreadyUsed(["crane"], "crane"), true);
+  assert.equal(guessWasAlreadyUsed(["crane"], "slate"), false);
   assert.equal(dailyRequestWasAlreadyApplied([submission.requestId], submission.requestId), true);
   assert.equal(dailyRequestWasAlreadyApplied([], submission.requestId), false);
 });

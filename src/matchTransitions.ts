@@ -24,7 +24,7 @@ export function canFinalizeQuickMatchCountdown(
   return players.length >= 2 && players.every((member) => member.ready);
 }
 
-export function dailyGuessWasAlreadyUsed(guesses: readonly string[], guess: string): boolean {
+export function guessWasAlreadyUsed(guesses: readonly string[], guess: string): boolean {
   return guesses.includes(guess);
 }
 

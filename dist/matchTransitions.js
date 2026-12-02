@@ -12,7 +12,7 @@ export function canFinalizeQuickMatchCountdown(status, countdownEndsAtMillis, no
     const players = Object.values(members).filter((member) => member.joined && member.active);
     return players.length >= 2 && players.every((member) => member.ready);
 }
-export function dailyGuessWasAlreadyUsed(guesses, guess) {
+export function guessWasAlreadyUsed(guesses, guess) {
     return guesses.includes(guess);
 }
 export function dailyRequestWasAlreadyApplied(requestIds, requestId) {
