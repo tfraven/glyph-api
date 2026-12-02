@@ -5,6 +5,7 @@ import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
+import { getDailyGameState, submitDailyGuess } from "./daily.js";
 import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
@@ -175,6 +176,10 @@ async function dispatch(req, res) {
     const request = apiRequest(uid, body, {}, version);
     if (method === "POST" && path === "/api/social/username")
         return respond(res, 200, await changeGlyphUsername(request));
+    if (method === "GET" && path === "/api/daily/state")
+        return respond(res, 200, await getDailyGameState(request));
+    if (method === "POST" && path === "/api/daily/guess")
+        return respond(res, 200, await submitDailyGuess(request));
     if (method === "POST" && path === "/api/social/profile/photo")
         return respond(res, 200, await syncPublicProfilePhoto(request));
     if (method === "POST" && path === "/api/leaderboards/sync")

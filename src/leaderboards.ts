@@ -15,7 +15,8 @@ function dateKey(value: unknown): string | null {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 
-function leaderboardRow(uid: string, data: AnyData, scoreField: string): AnyData | null {
+function leaderboardRow(uid: string, data: AnyData, scoreField: string, requireVerifiedDaily = false): AnyData | null {
+  if (requireVerifiedDaily && data.verifiedDaily !== true) return null;
   if (typeof data.username !== "string" || data.username.length === 0) return null;
   return {
     uid,
@@ -48,7 +49,7 @@ export async function syncLeaderboardStats(request: ApiRequest) {
   for (const doc of gamesSnap.docs) {
     const data = doc.data();
     const date = dateKey(data.date);
-    if (data.mode !== "DAILY" || !date) continue;
+    if (data.mode !== "DAILY" || data.verifiedDaily !== true || !date) continue;
     const completedAt = Number(data.completedAt ?? 0);
     const previous = dailyByDate.get(date);
     if (!previous || completedAt < previous.completedAt) {
@@ -88,11 +89,11 @@ export async function syncLeaderboardStats(request: ApiRequest) {
   batch.set(publicRef, { uid, username, photoUrl, duelRating, updatedAt }, { merge: true });
   batch.set(db.collection("dailyLeaderboard").doc(uid), {
     uid, username, wins: dailyWins, gamesPlayed: dailyGamesPlayed,
-    winPercent: dailyWinPercent, currentStreak, maxStreak, updatedAt,
+    winPercent: dailyWinPercent, currentStreak, maxStreak, verifiedDaily: true, updatedAt,
   });
   const projection = {
     uid, username, photoUrl, dailyWins, dailyGamesPlayed, dailyWinPercent,
-    currentStreak, maxStreak, duelRating, updatedAt,
+    currentStreak, maxStreak, duelRating, verifiedDaily: true, updatedAt,
   };
   batch.set(db.collection("leaderboardStats").doc(uid), projection);
   batch.set(db.collection("monthlyLeaderboards").doc(monthKey).collection("players").doc(uid), {
@@ -120,31 +121,34 @@ export async function getGlyphLeaderboard(request: ApiRequest) {
     const friendIds = [...new Set([uid, ...friendDocs.docs.map((doc) => doc.id)])].slice(0, 101);
     rows = (await Promise.all(friendIds.map(async (friendUid) => {
       const stats = await db.collection("leaderboardStats").doc(friendUid).get();
-      if (stats.exists) return leaderboardRow(friendUid, stats.data()!, "dailyWins");
+      if (stats.exists && stats.get("verifiedDaily") === true) {
+        return leaderboardRow(friendUid, stats.data()!, "dailyWins", true);
+      }
       const [daily, profile] = await Promise.all([
         db.collection("dailyLeaderboard").doc(friendUid).get(),
         db.collection("publicProfiles").doc(friendUid).get(),
       ]);
-      if (!daily.exists) return null;
+      if (!daily.exists || daily.get("verifiedDaily") !== true) return null;
       return leaderboardRow(friendUid, {
         ...daily.data(), photoUrl: profile.get("photoUrl") ?? null,
-      }, "wins");
+      }, "wins", true);
     }))).filter((row): row is AnyData => row !== null);
   } else if (category === "monthly") {
     const snap = await db.collection("monthlyLeaderboards").doc(monthKey).collection("players")
-      .orderBy("wins", "desc").limit(100).get();
-    rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "wins")).filter((row): row is AnyData => row !== null);
+      .where("verifiedDaily", "==", true).orderBy("wins", "desc").limit(100).get();
+    rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "wins", true)).filter((row): row is AnyData => row !== null);
   } else {
     const collection = category === "daily" ? "dailyLeaderboard" : "leaderboardStats";
     const scoreField = category === "daily" ? "wins" : "dailyWins";
-    const snap = await db.collection(collection).orderBy(scoreField, "desc").limit(100).get();
+    const snap = await db.collection(collection).where("verifiedDaily", "==", true)
+      .orderBy(scoreField, "desc").limit(100).get();
     if (category === "daily") {
       const profiles = await Promise.all(snap.docs.map((doc) => db.collection("publicProfiles").doc(doc.id).get()));
       rows = snap.docs.map((doc, index) => leaderboardRow(doc.id, {
         ...doc.data(), photoUrl: profiles[index]?.get("photoUrl") ?? null,
-      }, "wins")).filter((row): row is AnyData => row !== null);
+      }, "wins", true)).filter((row): row is AnyData => row !== null);
     } else {
-      rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "dailyWins"))
+      rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "dailyWins", true))
         .filter((row): row is AnyData => row !== null);
     }
   }

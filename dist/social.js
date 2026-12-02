@@ -875,6 +875,10 @@ export async function submitMatchGuess(request) {
     const uid = requireUid(request);
     const matchId = idField(request.data, "matchId");
     const guess = stringField(request.data, "guess", 16).trim().toLowerCase();
+    const requestId = request.data?.requestId;
+    if (requestId !== undefined && (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId))) {
+        throw new HttpsError("invalid-argument", "The guess request ID is invalid.");
+    }
     if (!/^[a-z]{5}$/.test(guess))
         throw new HttpsError("invalid-argument", "Enter a five-letter guess.");
     if (!ACCEPTED_GUESSES.has(guess) && !ANSWERS.has(guess))
@@ -902,10 +906,21 @@ export async function submitMatchGuess(request) {
         const progress = playerSnap.data() ?? { guesses: [], failed: false, solved: false };
         const oldGuesses = Array.isArray(progress.guesses) ? progress.guesses : [];
         const oldMarks = Array.isArray(progress.guessMarks) ? progress.guessMarks : [];
+        const requestIds = Array.isArray(progress.requestIds) ? progress.requestIds : [];
+        if (typeof requestId === "string" && requestIds.includes(requestId)) {
+            const index = requestIds.indexOf(requestId);
+            const previousGuess = oldGuesses[index];
+            const previousMarks = oldMarks[index] ?? [];
+            const solved = previousGuess === String(secretSnap.get("answer"));
+            result = { solved, failed: !solved && index === 5, marks: previousMarks, guessesUsed: index + 1 };
+            return;
+        }
         if (progress.failed || progress.solved)
             throw new HttpsError("failed-precondition", "You have no guesses left this round.");
         if (oldGuesses.length >= 6)
             throw new HttpsError("resource-exhausted", "You have used all six guesses.");
+        if (oldGuesses.includes(guess))
+            throw new HttpsError("already-exists", "You already tried that word this round.");
         if (!secretSnap.exists)
             throw new HttpsError("internal", "The round word is unavailable.");
         const answer = String(secretSnap.get("answer"));
@@ -915,7 +930,7 @@ export async function submitMatchGuess(request) {
         const failed = !solved && guesses.length === 6;
         const usedBy = { ...(roundSnap.get("guessesUsed") ?? {}), [uid]: guesses.length };
         if (solved) {
-            tx.set(userRoundRef, { guesses, guessMarks: [...oldMarks, guessMarks], solved, failed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+            tx.set(userRoundRef, { guesses, guessMarks: [...oldMarks, guessMarks], requestIds: typeof requestId === "string" ? [...requestIds, requestId] : requestIds, solved, failed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
             closeRound(tx, matchId, match, uid, usedBy, now, "SOLVED", now - Number(match.currentRoundStartedAtMillis));
             result = { solved: true, marks: guessMarks, guessesUsed: guesses.length };
         }
@@ -926,7 +941,7 @@ export async function submitMatchGuess(request) {
                 const data = doc.data();
                 return data?.failed === true || data?.solved === true;
             });
-            tx.set(userRoundRef, { guesses, guessMarks: [...oldMarks, guessMarks], solved, failed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+            tx.set(userRoundRef, { guesses, guessMarks: [...oldMarks, guessMarks], requestIds: typeof requestId === "string" ? [...requestIds, requestId] : requestIds, solved, failed, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
             if (allFailed)
                 closeRound(tx, matchId, match, null, usedBy, now, "NO_SOLVE", 0);
             else
