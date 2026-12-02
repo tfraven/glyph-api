@@ -562,7 +562,11 @@ export async function startQuickMatch(request: ApiRequest) {
 
     if (opponent) {
       const members = [member(uid, username, true, false), member(opponent.uid, opponent.username, true, false)];
-      tx.set(newMatchRef, matchPayload(newMatchRef.id, "DUEL", ranked, timerSeconds, uid, members, "WAITING"));
+      tx.set(newMatchRef, {
+        ...matchPayload(newMatchRef.id, "DUEL", ranked, timerSeconds, uid, members, "WAITING"),
+        quickMatch: request.apiVersion === 2,
+        quickMatchApiVersion: request.apiVersion ?? 1,
+      });
       for (const player of members) {
         tx.set(inboxRef(player.uid).doc(`duel_match_${newMatchRef.id}`), {
           id: `duel_match_${newMatchRef.id}`, kind: "MATCH_READY", matchId: newMatchRef.id,
@@ -738,6 +742,7 @@ export async function setMatchReady(request: ApiRequest) {
   const matchId = idField(request.data, "matchId");
   const ready = request.data?.ready === true;
   const ref = matchRef(matchId);
+  const now = Date.now();
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.get("status") !== "WAITING") throw new HttpsError("failed-precondition", "The match is no longer waiting for players.");
@@ -745,7 +750,13 @@ export async function setMatchReady(request: ApiRequest) {
     const current = members[uid];
     if (!current || !current.joined) throw new HttpsError("permission-denied", "Join the match before readying up.");
     members[uid] = { ...current, ready };
-    tx.update(ref, { members, updatedAt: FieldValue.serverTimestamp() });
+    const players = Object.values(members).filter((member) => member.joined && member.active);
+    const startCountdown = snap.get("quickMatchApiVersion") === 2 && ready && players.length >= 2 && players.every((member) => member.ready);
+    tx.update(ref, {
+      members,
+      ...(startCountdown ? { status: "COUNTDOWN", countdownEndsAtMillis: now + 3_000 } : {}),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   });
   return { ready };
 }
@@ -759,13 +770,28 @@ export async function startCustomMatch(request: ApiRequest) {
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new HttpsError("not-found", "Match not found.");
-    if (snap.get("hostUid") !== uid) {
+    const status = String(snap.get("status"));
+    const isQuickMatchCountdown = snap.get("quickMatchApiVersion") === 2 && status === "COUNTDOWN";
+    const members = (snap.get("members") ?? {}) as Record<string, Member>;
+    if (status === "IN_PROGRESS") {
+      if (!members[uid]?.joined || !members[uid]?.active) throw new HttpsError("permission-denied", "You are not an active player in this match.");
+      return;
+    }
+    if (snap.get("quickMatchApiVersion") === 2 && status !== "COUNTDOWN") {
+      throw new HttpsError("failed-precondition", "The quick match countdown has not started.");
+    }
+    if (!isQuickMatchCountdown && (snap.get("hostUid") !== uid || status !== "WAITING")) {
       throw new HttpsError("permission-denied", "Only the host can start a waiting match.");
     }
-    if (snap.get("status") !== "WAITING") {
+    if (isQuickMatchCountdown && (!members[uid]?.joined || !members[uid]?.active)) {
+      throw new HttpsError("permission-denied", "You are not an active player in this match.");
+    }
+    if (isQuickMatchCountdown && now < Number(snap.get("countdownEndsAtMillis") ?? 0)) {
+      throw new HttpsError("failed-precondition", "The match countdown is still running.");
+    }
+    if (!isQuickMatchCountdown && status !== "WAITING") {
       throw new HttpsError("failed-precondition", "The match is no longer waiting to start.");
     }
-    const members = (snap.get("members") ?? {}) as Record<string, Member>;
     invitedUids = Object.keys(members);
     const players = Object.values(members).filter((m) => m.joined && m.active);
     if (players.length < 2) throw new HttpsError("failed-precondition", "At least two players must join.");
@@ -1061,11 +1087,11 @@ export async function leaveCustomMatch(request: ApiRequest) {
     const members = match.members as Record<string, Member>;
     if (!members[uid]) throw new HttpsError("permission-denied", "You are not in this match.");
     members[uid] = { ...members[uid]!, active: false, ready: false };
-    if (match.status === "WAITING") {
+    if (match.status === "WAITING" || match.status === "COUNTDOWN") {
       const uids = match.participantUids as string[];
       // Declining or leaving as an invitee must only remove that player. It must not
       // cancel a host's lobby while other invited friends are still deciding.
-      if (match.hostUid === uid || match.type === "DUEL") {
+      if (match.hostUid === uid || match.type === "DUEL" || match.quickMatch === true) {
         tx.update(ref, { members, status: "CANCELLED", updatedAt: FieldValue.serverTimestamp() });
         uids.forEach((playerUid) => {
           tx.delete(inboxRef(playerUid).doc(`lobby_${matchId}`));

@@ -126,6 +126,14 @@ function bearer(req: IncomingMessage): string | null {
   return match?.[1] ?? null;
 }
 
+function apiVersion(req: IncomingMessage): 1 | 2 {
+  const header = req.headers["x-glyph-api-version"];
+  if (header === undefined) return 1;
+  if (header === "1") return 1;
+  if (header === "2") return 2;
+  throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1 and 2.");
+}
+
 async function requireFirebaseUid(req: IncomingMessage): Promise<string> {
   const token = bearer(req);
   if (!token) throw new ApiError("unauthenticated", "Sign in to use Glyph services.");
@@ -153,8 +161,13 @@ async function verifyServiceToken(req: IncomingMessage, audienceEnv: string, ema
   }
 }
 
-function apiRequest(uid: string, body: Record<string, unknown>, params: Record<string, string> = {}): ApiRequest {
-  return { auth: { uid }, data: { ...body, ...params } };
+function apiRequest(
+  uid: string,
+  body: Record<string, unknown>,
+  params: Record<string, string> = {},
+  version: 1 | 2 = 1,
+): ApiRequest {
+  return { auth: { uid }, data: { ...body, ...params }, apiVersion: version };
 }
 
 async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -163,6 +176,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   const path = url.pathname.replace(/\/$/, "") || "/";
 
   if (method === "GET" && path === "/api/health") return respond(res, 200, { status: "ok" });
+  const version = apiVersion(req);
   if (!firebaseAdminCredentialsConfigured) {
     throw new ApiError(
       "unavailable",
@@ -187,7 +201,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
 
   const uid = await requireFirebaseUid(req);
   const body = await readJson(req);
-  const request = apiRequest(uid, body);
+  const request = apiRequest(uid, body, {}, version);
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
   if (method === "POST" && path === "/api/social/profile/photo") return respond(res, 200, await syncPublicProfilePhoto(request));
@@ -226,7 +240,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (match) {
     const matchId = decodeParam(match[1]!);
     const action = match[2];
-    const matchRequest = apiRequest(uid, body, { matchId });
+    const matchRequest = apiRequest(uid, body, { matchId }, version);
     if (action === "join" && method === "POST") return respond(res, 200, await joinCustomMatch(matchRequest));
     if (action === "ready" && method === "PUT") return respond(res, 200, await setMatchReady(matchRequest));
     if (action === "start" && method === "POST") return respond(res, 200, await startCustomMatch(matchRequest));

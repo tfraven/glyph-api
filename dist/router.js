@@ -103,6 +103,16 @@ function bearer(req) {
     const match = typeof header === "string" ? /^Bearer\s+(.+)$/i.exec(header) : null;
     return match?.[1] ?? null;
 }
+function apiVersion(req) {
+    const header = req.headers["x-glyph-api-version"];
+    if (header === undefined)
+        return 1;
+    if (header === "1")
+        return 1;
+    if (header === "2")
+        return 2;
+    throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1 and 2.");
+}
 async function requireFirebaseUid(req) {
     const token = bearer(req);
     if (!token)
@@ -133,8 +143,8 @@ async function verifyServiceToken(req, audienceEnv, emailEnv) {
         throw new ApiError("unauthenticated", "Service authentication failed.");
     }
 }
-function apiRequest(uid, body, params = {}) {
-    return { auth: { uid }, data: { ...body, ...params } };
+function apiRequest(uid, body, params = {}, version = 1) {
+    return { auth: { uid }, data: { ...body, ...params }, apiVersion: version };
 }
 async function dispatch(req, res) {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -142,6 +152,7 @@ async function dispatch(req, res) {
     const path = url.pathname.replace(/\/$/, "") || "/";
     if (method === "GET" && path === "/api/health")
         return respond(res, 200, { status: "ok" });
+    const version = apiVersion(req);
     if (!firebaseAdminCredentialsConfigured) {
         throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel and redeploy.");
     }
@@ -161,7 +172,7 @@ async function dispatch(req, res) {
     }
     const uid = await requireFirebaseUid(req);
     const body = await readJson(req);
-    const request = apiRequest(uid, body);
+    const request = apiRequest(uid, body, {}, version);
     if (method === "POST" && path === "/api/social/username")
         return respond(res, 200, await changeGlyphUsername(request));
     if (method === "POST" && path === "/api/social/profile/photo")
@@ -210,7 +221,7 @@ async function dispatch(req, res) {
     if (match) {
         const matchId = decodeParam(match[1]);
         const action = match[2];
-        const matchRequest = apiRequest(uid, body, { matchId });
+        const matchRequest = apiRequest(uid, body, { matchId }, version);
         if (action === "join" && method === "POST")
             return respond(res, 200, await joinCustomMatch(matchRequest));
         if (action === "ready" && method === "PUT")
