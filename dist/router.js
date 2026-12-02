@@ -160,7 +160,9 @@ async function dispatch(req, res) {
         if (!rawQuery)
             return respond(res, 200, { status: "ready", credited: false });
         const probeParams = new URLSearchParams(rawQuery);
-        if (!probeParams.has("signature") && !probeParams.has("key_id")) {
+        // The AdMob console's URL verifier leaves these optional test fields blank.
+        // Only requests with both app-issued identity fields can be reward events.
+        if (!probeParams.get("user_id") || !probeParams.get("custom_data")) {
             return respond(res, 200, { status: "ready", credited: false, verificationOnly: true });
         }
         if (!firebaseAdminCredentialsConfigured) {
