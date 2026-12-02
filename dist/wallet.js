@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import "./firebase.js";
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { ApiError } from "./errors.js";
 import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "./admob.js";
 const db = getFirestore();
@@ -96,6 +96,7 @@ export async function createRewardedAdSession(request) {
     const session = db.collection("adRewardSessions").doc(token);
     const rateLimit = db.collection("users").doc(uid).collection("adRewardState").doc("rateLimit");
     const now = Date.now();
+    const expiresAtMillis = now + SESSION_TTL_MS;
     await db.runTransaction(async (tx) => {
         const previous = await tx.get(rateLimit);
         if (Number(previous.get("createdAtMillis") ?? 0) > now - SESSION_COOLDOWN_MS) {
@@ -104,12 +105,13 @@ export async function createRewardedAdSession(request) {
         tx.set(session, {
             uid,
             status: "PENDING",
-            expiresAtMillis: now + SESSION_TTL_MS,
+            expiresAtMillis,
+            expiresAt: Timestamp.fromMillis(expiresAtMillis),
             createdAt: FieldValue.serverTimestamp(),
         });
         tx.set(rateLimit, { createdAtMillis: now });
     });
-    return { customData: token, expiresAtMillis: now + SESSION_TTL_MS };
+    return { customData: token, expiresAtMillis };
 }
 async function admobKeys() {
     if (cachedKeys && cachedKeys.expiresAt > Date.now())
