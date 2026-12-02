@@ -1,0 +1,186 @@
+import { randomBytes } from "node:crypto";
+import "./firebase.js";
+import { FieldValue, getFirestore, type DocumentSnapshot } from "firebase-admin/firestore";
+import { ApiError, type ApiRequest } from "./errors.js";
+import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "./admob.js";
+
+const db = getFirestore();
+const STARTING_ENDLESS_CREDITS = 5;
+const AD_REWARD_CREDITS = 5;
+const AD_REWARD_ITEM = "endless_plays";
+const DEFAULT_AD_UNIT = "ca-app-pub-4715061326676029/4247062180";
+const AD_UNIT_ID = process.env.ADMOB_REWARDED_AD_UNIT_ID?.trim() || DEFAULT_AD_UNIT;
+const AD_KEYS_URL = "https://gstatic.com/admob/reward/verifier-keys.json";
+const SESSION_TTL_MS = 48 * 60 * 60 * 1000;
+const SESSION_COOLDOWN_MS = 20 * 1000;
+const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type PublicKeySet = { expiresAt: number; keys: Map<string, string> };
+let cachedKeys: PublicKeySet | undefined;
+
+function uidFor(request: ApiRequest): string {
+  const uid = request.auth?.uid;
+  if (!uid) throw new ApiError("unauthenticated", "Sign in to use Endless plays.");
+  return uid;
+}
+
+function walletRef(uid: string) { return db.collection("users").doc(uid).collection("wallets").doc("endless"); }
+function userRef(uid: string) { return db.collection("users").doc(uid); }
+function requestRef(uid: string, requestId: string) {
+  return db.collection("users").doc(uid).collection("endlessPlayRequests").doc(requestId);
+}
+
+function hasPremium(user: DocumentSnapshot): boolean {
+  const premium = user.get("premium") as { active?: unknown; expiresAtMillis?: unknown } | undefined;
+  return premium?.active === true && Number(premium.expiresAtMillis ?? 0) > Date.now();
+}
+
+export function validateEndlessRequestId(value: unknown): string {
+  if (typeof value !== "string" || !REQUEST_ID_PATTERN.test(value)) {
+    throw new ApiError("invalid-argument", "The Endless play request is invalid.");
+  }
+  return value;
+}
+
+export async function getEndlessWallet(request: ApiRequest) {
+  const uid = uidFor(request);
+  const user = userRef(uid);
+  const wallet = walletRef(uid);
+  let balance = STARTING_ENDLESS_CREDITS;
+  let premium = false;
+  let rewardedAds = 0;
+  await db.runTransaction(async (tx) => {
+    const [userSnapshot, walletSnapshot] = await Promise.all([tx.get(user), tx.get(wallet)]);
+    premium = hasPremium(userSnapshot);
+    balance = walletSnapshot.exists ? Math.max(0, Number(walletSnapshot.get("balance") ?? 0)) : STARTING_ENDLESS_CREDITS;
+    rewardedAds = Math.max(0, Number(walletSnapshot.get("rewardedAds") ?? 0));
+    if (!walletSnapshot.exists) tx.create(wallet, { balance, rewardedAds, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  });
+  return { balance, premium, rewardedAds };
+}
+
+export async function consumeEndlessPlay(request: ApiRequest) {
+  const uid = uidFor(request);
+  const requestId = validateEndlessRequestId(request.data.requestId);
+  const user = userRef(uid);
+  const wallet = walletRef(uid);
+  const idempotency = requestRef(uid, requestId);
+  let balance = STARTING_ENDLESS_CREDITS;
+  let premium = false;
+  let rewardedAds = 0;
+  let alreadyApplied = false;
+  await db.runTransaction(async (tx) => {
+    const [userSnapshot, walletSnapshot, requestSnapshot] = await Promise.all([
+      tx.get(user), tx.get(wallet), tx.get(idempotency),
+    ]);
+    premium = hasPremium(userSnapshot);
+    balance = walletSnapshot.exists ? Math.max(0, Number(walletSnapshot.get("balance") ?? 0)) : STARTING_ENDLESS_CREDITS;
+    rewardedAds = Math.max(0, Number(walletSnapshot.get("rewardedAds") ?? 0));
+    if (requestSnapshot.exists) {
+      alreadyApplied = true;
+      balance = walletSnapshot.exists ? Math.max(0, Number(walletSnapshot.get("balance") ?? 0)) : balance;
+      return;
+    }
+    if (!premium && balance <= 0) throw new ApiError("resource-exhausted", "No Endless plays remain. Watch a reward ad to earn more.");
+    const nextBalance = premium ? balance : balance - 1;
+    if (!walletSnapshot.exists) tx.create(wallet, { balance: nextBalance, rewardedAds, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    else if (!premium) tx.update(wallet, { balance: nextBalance, updatedAt: FieldValue.serverTimestamp() });
+    tx.create(idempotency, {
+      balanceAfter: nextBalance,
+      premium,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    balance = nextBalance;
+  });
+  return { balance, premium, rewardedAds, alreadyApplied };
+}
+
+export async function createRewardedAdSession(request: ApiRequest) {
+  const uid = uidFor(request);
+  const token = randomBytes(32).toString("base64url");
+  const session = db.collection("adRewardSessions").doc(token);
+  const rateLimit = db.collection("users").doc(uid).collection("adRewardState").doc("rateLimit");
+  const now = Date.now();
+  await db.runTransaction(async (tx) => {
+    const previous = await tx.get(rateLimit);
+    if (Number(previous.get("createdAtMillis") ?? 0) > now - SESSION_COOLDOWN_MS) {
+      throw new ApiError("resource-exhausted", "Please wait before requesting another reward ad.");
+    }
+    tx.set(session, {
+      uid,
+      status: "PENDING",
+      expiresAtMillis: now + SESSION_TTL_MS,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(rateLimit, { createdAtMillis: now });
+  });
+  return { customData: token, expiresAtMillis: now + SESSION_TTL_MS };
+}
+
+async function admobKeys(): Promise<Map<string, string>> {
+  if (cachedKeys && cachedKeys.expiresAt > Date.now()) return cachedKeys.keys;
+  const response = await fetch(AD_KEYS_URL, { signal: AbortSignal.timeout(8_000) });
+  if (!response.ok) throw new Error(`AdMob key server returned ${response.status}.`);
+  const body = await response.json() as { keys?: Array<{ keyId?: number; pem?: string }> };
+  const keys = new Map((body.keys ?? [])
+    .filter((key) => Number.isSafeInteger(key.keyId) && typeof key.pem === "string")
+    .map((key) => [String(key.keyId), key.pem!]));
+  if (keys.size === 0) throw new Error("AdMob verification keys are unavailable.");
+  cachedKeys = { keys, expiresAt: Date.now() + 23 * 60 * 60 * 1000 };
+  return keys;
+}
+
+export async function processAdMobSsv(query: string) {
+  let callback;
+  try {
+    callback = parseAdMobSsvQuery(query);
+  } catch {
+    throw new ApiError("invalid-argument", "The AdMob reward callback is malformed.");
+  }
+  let publicKey: string | undefined;
+  try {
+    publicKey = (await admobKeys()).get(callback.keyId);
+  } catch (error) {
+    throw new ApiError("unavailable", error instanceof Error ? error.message : "AdMob verification keys are unavailable.");
+  }
+  if (!publicKey || !verifyAdMobSsvSignature(callback, publicKey)) {
+    throw new ApiError("permission-denied", "The AdMob reward callback signature is invalid.");
+  }
+  if (callback.rewardItem !== AD_REWARD_ITEM || callback.rewardAmount !== AD_REWARD_CREDITS || callback.adUnit !== AD_UNIT_ID) {
+    throw new ApiError("failed-precondition", "The AdMob reward does not match the configured Endless reward.");
+  }
+
+  const session = db.collection("adRewardSessions").doc(callback.customData);
+  const wallet = walletRef(callback.userId);
+  const transaction = db.collection("adMobRewardTransactions").doc(callback.transactionId);
+  let duplicate = false;
+  await db.runTransaction(async (tx) => {
+    const [sessionSnapshot, transactionSnapshot, walletSnapshot] = await Promise.all([
+      tx.get(session), tx.get(transaction), tx.get(wallet),
+    ]);
+    if (transactionSnapshot.exists) {
+      duplicate = true;
+      return;
+    }
+    if (!sessionSnapshot.exists || sessionSnapshot.get("uid") !== callback.userId ||
+        sessionSnapshot.get("status") !== "PENDING" ||
+        Number(sessionSnapshot.get("expiresAtMillis") ?? 0) < Date.now()) {
+      throw new ApiError("failed-precondition", "The AdMob reward session is invalid or expired.");
+    }
+    const balance = Math.max(0, Number(walletSnapshot.get("balance") ?? STARTING_ENDLESS_CREDITS));
+    tx.set(wallet, {
+      balance: balance + AD_REWARD_CREDITS,
+      rewardedAds: Math.max(0, Number(walletSnapshot.get("rewardedAds") ?? 0)) + 1,
+      updatedAt: FieldValue.serverTimestamp(),
+      ...(walletSnapshot.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+    }, { merge: true });
+    tx.update(session, { status: "REWARDED", transactionId: callback.transactionId, rewardedAt: FieldValue.serverTimestamp() });
+    tx.create(transaction, {
+      uid: callback.userId,
+      sessionToken: callback.customData,
+      credits: AD_REWARD_CREDITS,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+  return { credited: !duplicate, duplicate };
+}

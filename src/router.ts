@@ -7,6 +7,7 @@ import { ApiError, statusForCode, type ApiRequest } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import { getDailyGameState, submitDailyGuess } from "./daily.js";
+import { consumeEndlessPlay, createRewardedAdSession, getEndlessWallet, processAdMobSsv } from "./wallet.js";
 import {
   advanceMatchRound,
   blockPlayer,
@@ -127,12 +128,12 @@ function bearer(req: IncomingMessage): string | null {
   return match?.[1] ?? null;
 }
 
-function apiVersion(req: IncomingMessage): 1 | 2 {
-  const header = req.headers["x-glyph-api-version"];
+export function parseApiVersionHeader(header: string | string[] | undefined): 1 | 2 | 3 {
   if (header === undefined) return 1;
   if (header === "1") return 1;
   if (header === "2") return 2;
-  throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1 and 2.");
+  if (header === "3") return 3;
+  throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1, 2, and 3.");
 }
 
 async function requireFirebaseUid(req: IncomingMessage): Promise<string> {
@@ -166,7 +167,7 @@ function apiRequest(
   uid: string,
   body: Record<string, unknown>,
   params: Record<string, string> = {},
-  version: 1 | 2 = 1,
+  version: 1 | 2 | 3 = 1,
 ): ApiRequest {
   return { auth: { uid }, data: { ...body, ...params }, apiVersion: version };
 }
@@ -177,7 +178,14 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   const path = url.pathname.replace(/\/$/, "") || "/";
 
   if (method === "GET" && path === "/api/health") return respond(res, 200, { status: "ok" });
-  const version = apiVersion(req);
+  if (method === "GET" && path === "/api/ads/admob-ssv") {
+    if (!firebaseAdminCredentialsConfigured) {
+      throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing.");
+    }
+    const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
+    return respond(res, 200, await processAdMobSsv(rawQuery));
+  }
+  const version = parseApiVersionHeader(req.headers["x-glyph-api-version"]);
   if (!firebaseAdminCredentialsConfigured) {
     throw new ApiError(
       "unavailable",
@@ -203,6 +211,10 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   const uid = await requireFirebaseUid(req);
   const body = await readJson(req);
   const request = apiRequest(uid, body, {}, version);
+
+  if (version >= 3 && method === "GET" && path === "/api/endless/wallet") return respond(res, 200, await getEndlessWallet(request));
+  if (version >= 3 && method === "POST" && path === "/api/endless/consume") return respond(res, 200, await consumeEndlessPlay(request));
+  if (version >= 3 && method === "POST" && path === "/api/ads/rewarded/session") return respond(res, 200, await createRewardedAdSession(request));
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
   if (method === "GET" && path === "/api/daily/state") return respond(res, 200, await getDailyGameState(request));

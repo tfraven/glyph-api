@@ -6,6 +6,9 @@ import { gunzipSync } from "node:zlib";
 import "./firebase.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { ApiError, type ApiRequest } from "./errors.js";
+import { normalizeDailyGuessSubmission } from "./dailyValidation.js";
+import { dailyGuessWasAlreadyUsed, dailyRequestWasAlreadyApplied } from "./matchTransitions.js";
+import { addVerifiedDailyResult } from "./leaderboardProjection.js";
 
 const db = getFirestore();
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
@@ -50,6 +53,12 @@ function progressRef(uid: string, date: string) {
 
 function historyRef(uid: string, date: string) {
   return db.collection("users").doc(uid).collection("games").doc(`daily_${date}`);
+}
+
+function previousDate(date: string): string {
+  const day = new Date(`${date}T00:00:00.000Z`);
+  day.setUTCDate(day.getUTCDate() - 1);
+  return day.toISOString().slice(0, 10);
 }
 
 function randomAnswer(): string {
@@ -120,28 +129,32 @@ export async function getDailyGameState(request: ApiRequest) {
 
 export async function submitDailyGuess(request: ApiRequest) {
   const uid = requireUid(request);
-  const guess = request.data?.guess;
-  const requestId = request.data?.requestId;
-  if (typeof guess !== "string" || !/^[a-zA-Z]{5}$/.test(guess)) {
-    throw new ApiError("invalid-argument", "Enter a five-letter guess.");
-  }
-  if (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
-    throw new ApiError("invalid-argument", "The guess request ID is invalid.");
-  }
-  const normalizedGuess = guess.toLowerCase();
+  const submission = normalizeDailyGuessSubmission(request.data ?? {});
+  const normalizedGuess = submission.guess;
+  const requestId = submission.requestId;
   if (!acceptedWords.has(normalizedGuess)) throw new ApiError("invalid-argument", "Not in word list.");
 
   const date = currentPuzzleDate();
-  if (request.data?.date !== date) {
+  if (submission.date !== date) {
     throw new ApiError("failed-precondition", "A new Daily puzzle is available. Refresh and try again.");
   }
   const answer = await ensureDailyPuzzle(date);
   const puzzleDocument = puzzleRef(date);
   const progressDocument = progressRef(uid, date);
+  const completedGame = historyRef(uid, date);
+  const yesterdayGame = historyRef(uid, previousDate(date));
+  const userDocument = db.collection("users").doc(uid);
+  const profileDocument = db.collection("publicProfiles").doc(uid);
+  const dailyProjection = db.collection("dailyLeaderboard").doc(uid);
+  const statsProjection = db.collection("leaderboardStats").doc(uid);
+  const monthKey = date.slice(0, 7);
+  const monthlyProjection = db.collection("monthlyLeaderboards").doc(monthKey).collection("players").doc(uid);
   let result: ReturnType<typeof publicState> | undefined;
   await db.runTransaction(async (tx) => {
-    const [puzzleSnapshot, progressSnapshot] = await Promise.all([
-      tx.get(puzzleDocument), tx.get(progressDocument),
+    const [puzzleSnapshot, progressSnapshot, historySnapshot, yesterdaySnapshot, userSnapshot, profileSnapshot,
+      dailySnapshot, statsSnapshot, monthlySnapshot] = await Promise.all([
+      tx.get(puzzleDocument), tx.get(progressDocument), tx.get(completedGame), tx.get(yesterdayGame), tx.get(userDocument),
+      tx.get(profileDocument), tx.get(dailyProjection), tx.get(statsProjection), tx.get(monthlyProjection),
     ]);
     if (!puzzleSnapshot.exists || puzzleSnapshot.get("answer") !== answer) {
       throw new ApiError("failed-precondition", "The Daily puzzle changed. Refresh and try again.");
@@ -151,14 +164,14 @@ export async function submitDailyGuess(request: ApiRequest) {
     const currentGuesses = Array.isArray(current?.guesses) ? current.guesses : [];
     const currentMarks = Array.isArray(current?.guessMarks) ? current.guessMarks : [];
     const requestIds = Array.isArray(current?.requestIds) ? current.requestIds : [];
-    if (requestIds.includes(requestId)) {
+    if (dailyRequestWasAlreadyApplied(requestIds, requestId)) {
       result = publicState(date, current, answer);
       return;
     }
     if (current?.solved === true || current?.failed === true || currentGuesses.length >= 6) {
       throw new ApiError("failed-precondition", "Today's Daily puzzle is already complete.");
     }
-    if (currentGuesses.includes(normalizedGuess)) {
+    if (dailyGuessWasAlreadyUsed(currentGuesses, normalizedGuess)) {
       throw new ApiError("already-exists", "You already tried that word today.");
     }
 
@@ -181,14 +194,72 @@ export async function submitDailyGuess(request: ApiRequest) {
     });
 
     if (solved || failed) {
-      tx.set(historyRef(uid, date), {
+      const completedAt = Date.now();
+      tx.set(completedGame, {
         date,
         mode: "DAILY",
         won: solved,
         guessesUsed: nextGuesses.length,
-        completedAt: Date.now(),
+        completedAt,
         verifiedDaily: true,
       });
+
+      // Update bounded projections in the same transaction as the server-verified result.
+      // The only history read is yesterday's document; leaderboard sync never scans all games.
+      if (historySnapshot.get("verifiedDaily") !== true) {
+        const username = profileSnapshot.get("username") ?? userSnapshot.get("username");
+        if (typeof username === "string" && username.length > 0) {
+          const existingStats = statsSnapshot.data() ?? {};
+          const existingDaily = dailySnapshot.data() ?? {};
+          const previousDateKey = previousDate(date);
+          const lastDailyDate = typeof existingStats.lastDailyDate === "string"
+            ? existingStats.lastDailyDate
+            : typeof existingDaily.lastDailyDate === "string" ? existingDaily.lastDailyDate : previousDateKey;
+          const previousProjection = {
+            dailyWins: Number(existingStats.dailyWins ?? existingDaily.wins ?? 0),
+            dailyGamesPlayed: Number(existingStats.dailyGamesPlayed ?? existingDaily.gamesPlayed ?? 0),
+            currentStreak: Number(existingStats.currentStreak ?? existingDaily.currentStreak ?? 0),
+            maxStreak: Number(existingStats.maxStreak ?? existingDaily.maxStreak ?? 0),
+          };
+          const monthData = monthlySnapshot.data() ?? {};
+          const projected = addVerifiedDailyResult(previousProjection, {
+            wins: Number(monthData.wins ?? 0),
+            gamesPlayed: Number(monthData.gamesPlayed ?? 0),
+          }, solved, lastDailyDate === previousDateKey && yesterdaySnapshot.get("verifiedDaily") === true && yesterdaySnapshot.get("won") === true);
+          const photoUrl = profileSnapshot.get("photoUrl") ?? null;
+          const duelRating = Number(userSnapshot.get("duelRating") ?? profileSnapshot.get("duelRating") ?? 1000);
+          const updatedAt = FieldValue.serverTimestamp();
+          const projection = {
+            uid, username, photoUrl, duelRating,
+            dailyWins: projected.daily.dailyWins,
+            dailyGamesPlayed: projected.daily.dailyGamesPlayed,
+            dailyWinPercent: projected.daily.winPercent,
+            currentStreak: projected.daily.currentStreak,
+            maxStreak: projected.daily.maxStreak,
+            lastDailyDate: date,
+            verifiedDaily: true,
+            updatedAt,
+          };
+          tx.set(dailyProjection, {
+            uid, username, wins: projected.daily.dailyWins,
+            gamesPlayed: projected.daily.dailyGamesPlayed,
+            winPercent: projected.daily.winPercent,
+            currentStreak: projected.daily.currentStreak,
+            maxStreak: projected.daily.maxStreak,
+            lastDailyDate: date,
+            verifiedDaily: true,
+            updatedAt,
+          });
+          tx.set(statsProjection, projection);
+          tx.set(monthlyProjection, {
+            ...projection,
+            wins: projected.monthly.wins,
+            gamesPlayed: projected.monthly.gamesPlayed,
+            winPercent: projected.monthly.winPercent,
+            monthKey,
+          });
+        }
+      }
     }
     result = publicState(date, nextProgress, answer);
   });

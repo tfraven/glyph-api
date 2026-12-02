@@ -7,6 +7,7 @@ import { getAuth } from "firebase-admin/auth";
 import "./firebase.js";
 import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { ApiError as HttpsError } from "./errors.js";
+import { shouldStartQuickMatchCountdown } from "./matchTransitions.js";
 const db = getFirestore();
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 const USERNAME_PATTERN = /^[a-z0-9_]{3,16}$/;
@@ -528,7 +529,7 @@ export async function startQuickMatch(request) {
             const members = [member(uid, username, true, false), member(opponent.uid, opponent.username, true, false)];
             tx.set(newMatchRef, {
                 ...matchPayload(newMatchRef.id, "DUEL", ranked, timerSeconds, uid, members, "WAITING"),
-                quickMatch: request.apiVersion === 2,
+                quickMatch: (request.apiVersion ?? 1) >= 2,
                 quickMatchApiVersion: request.apiVersion ?? 1,
             });
             for (const player of members) {
@@ -719,8 +720,7 @@ export async function setMatchReady(request) {
         if (!current || !current.joined)
             throw new HttpsError("permission-denied", "Join the match before readying up.");
         members[uid] = { ...current, ready };
-        const players = Object.values(members).filter((member) => member.joined && member.active);
-        const startCountdown = snap.get("quickMatchApiVersion") === 2 && ready && players.length >= 2 && players.every((member) => member.ready);
+        const startCountdown = snap.get("quickMatchApiVersion") !== undefined && shouldStartQuickMatchCountdown(Number(snap.get("quickMatchApiVersion")), String(snap.get("status")), ready, members);
         tx.update(ref, {
             members,
             ...(startCountdown ? { status: "COUNTDOWN", countdownEndsAtMillis: now + 3_000 } : {}),
@@ -740,14 +740,14 @@ export async function startCustomMatch(request) {
         if (!snap.exists)
             throw new HttpsError("not-found", "Match not found.");
         const status = String(snap.get("status"));
-        const isQuickMatchCountdown = snap.get("quickMatchApiVersion") === 2 && status === "COUNTDOWN";
+        const isQuickMatchCountdown = Number(snap.get("quickMatchApiVersion") ?? 1) >= 2 && status === "COUNTDOWN";
         const members = (snap.get("members") ?? {});
         if (status === "IN_PROGRESS") {
             if (!members[uid]?.joined || !members[uid]?.active)
                 throw new HttpsError("permission-denied", "You are not an active player in this match.");
             return;
         }
-        if (snap.get("quickMatchApiVersion") === 2 && status !== "COUNTDOWN") {
+        if (Number(snap.get("quickMatchApiVersion") ?? 1) >= 2 && status !== "COUNTDOWN") {
             throw new HttpsError("failed-precondition", "The quick match countdown has not started.");
         }
         if (!isQuickMatchCountdown && (snap.get("hostUid") !== uid || status !== "WAITING")) {

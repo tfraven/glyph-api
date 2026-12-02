@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import handler from "../api/index.js";
+import { rewriteVercelUrl } from "../api/index.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "../dist/billing.js";
 import { handleRequest } from "../dist/router.js";
+import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "../dist/admob.js";
+import { normalizeDailyGuessSubmission } from "../dist/dailyValidation.js";
+import { addVerifiedDailyResult } from "../dist/leaderboardProjection.js";
+import { canFinalizeQuickMatchCountdown, dailyGuessWasAlreadyUsed, dailyRequestWasAlreadyApplied, shouldStartQuickMatchCountdown } from "../dist/matchTransitions.js";
+import { parseApiVersionHeader } from "../dist/router.js";
 import {
   advanceMatchRound,
   blockPlayer,
@@ -83,6 +89,77 @@ test("Vercel handler restores __glyph_route including trailing slashes and block
   const colonId = await invokeHandler(handler, { method: "DELETE", url: "/api/index?__glyph_route=social/friends/user:123" });
   assert.equal(colonId.status, 401);
   assert.equal(colonId.body.error.code, "unauthenticated");
+  assert.equal(
+    rewriteVercelUrl("/api/index?__glyph_route=ads/admob-ssv&ad_unit=unit&custom_data=a%2Fb&signature=abc&key_id=1"),
+    "/api/ads/admob-ssv?ad_unit=unit&custom_data=a%2Fb&signature=abc&key_id=1",
+  );
+});
+
+test("API version negotiation preserves v1/v2 and accepts v3 for wallet operations", () => {
+  assert.equal(parseApiVersionHeader(undefined), 1);
+  assert.equal(parseApiVersionHeader("1"), 1);
+  assert.equal(parseApiVersionHeader("2"), 2);
+  assert.equal(parseApiVersionHeader("3"), 3);
+  assert.throws(() => parseApiVersionHeader("4"), { code: "invalid-argument" });
+  assert.throws(() => parseApiVersionHeader(["3"]), { code: "invalid-argument" });
+});
+
+test("AdMob SSV signatures cover the original query and reject tampering or duplicate parameters", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const signedData = "ad_network=123&ad_unit=unit&custom_data=token_123&reward_amount=5&reward_item=endless_plays&timestamp=123456&transaction_id=0123456789abcdef0123456789abcdef&user_id=user_123";
+  const signature = sign("sha256", Buffer.from(signedData), { key: privateKey, dsaEncoding: "der" }).toString("base64url");
+  const query = `${signedData}&signature=${signature}&key_id=123`;
+  const callback = parseAdMobSsvQuery(query);
+  assert.equal(callback.signedData, signedData);
+  assert.equal(callback.rewardAmount, 5);
+  assert.equal(verifyAdMobSsvSignature(callback, publicKey.export({ type: "spki", format: "pem" }).toString()), true);
+
+  const tampered = parseAdMobSsvQuery(`${signedData.replace("reward_amount=5", "reward_amount=6")}&signature=${signature}&key_id=123`);
+  assert.equal(verifyAdMobSsvSignature(tampered, publicKey.export({ type: "spki", format: "pem" }).toString()), false);
+  assert.throws(() => parseAdMobSsvQuery(`${signedData}&reward_amount=5&signature=${signature}&key_id=123`));
+});
+
+test("Daily submissions ignore client supplied outcomes and reject repeated guesses", () => {
+  const submission = normalizeDailyGuessSubmission({
+    guess: "CRANE", requestId: "11111111-1111-4111-8111-111111111111", date: "2026-12-02",
+    answer: "crane", won: true, verifiedDaily: true,
+  });
+  assert.deepEqual(submission, { guess: "crane", requestId: "11111111-1111-4111-8111-111111111111", date: "2026-12-02" });
+  assert.equal(dailyGuessWasAlreadyUsed(["crane"], "crane"), true);
+  assert.equal(dailyGuessWasAlreadyUsed(["crane"], "slate"), false);
+  assert.equal(dailyRequestWasAlreadyApplied([submission.requestId], submission.requestId), true);
+  assert.equal(dailyRequestWasAlreadyApplied([], submission.requestId), false);
+});
+
+test("Verified Daily projection updates are incremental and keep streak boundaries", () => {
+  const result = addVerifiedDailyResult(
+    { dailyWins: 3, dailyGamesPlayed: 4, currentStreak: 2, maxStreak: 3 },
+    { wins: 1, gamesPlayed: 2 }, true, true,
+  );
+  assert.deepEqual(result.daily, { dailyWins: 4, dailyGamesPlayed: 5, currentStreak: 3, maxStreak: 3, winPercent: 80 });
+  assert.deepEqual(result.monthly, { wins: 2, gamesPlayed: 3, winPercent: 67 });
+  const loss = addVerifiedDailyResult(result.daily, result.monthly, false, true);
+  assert.equal(loss.daily.currentStreak, 0);
+  assert.equal(loss.daily.maxStreak, 3);
+});
+
+test("Quick-match readiness handles old/new API versions, leave during countdown, and recovery", () => {
+  const ready = {
+    host: { joined: true, active: true, ready: true },
+    guest: { joined: true, active: true, ready: true },
+  };
+  assert.equal(shouldStartQuickMatchCountdown(1, "WAITING", true, ready), false);
+  assert.equal(shouldStartQuickMatchCountdown(2, "WAITING", true, ready), true);
+  assert.equal(shouldStartQuickMatchCountdown(3, "WAITING", true, ready), true);
+  assert.equal(shouldStartQuickMatchCountdown(3, "WAITING", true, { ...ready, guest: { ...ready.guest, ready: false } }), false);
+  assert.equal(shouldStartQuickMatchCountdown(3, "IN_PROGRESS", true, ready), false);
+
+  assert.equal(canFinalizeQuickMatchCountdown("COUNTDOWN", 3_000, 3_000, ready), true);
+  assert.equal(canFinalizeQuickMatchCountdown("COUNTDOWN", 3_001, 3_000, ready), false);
+  assert.equal(canFinalizeQuickMatchCountdown("CANCELLED", 1_000, 3_000, ready), false);
+  assert.equal(canFinalizeQuickMatchCountdown("COUNTDOWN", 1_000, 3_000, {
+    ...ready, guest: { ...ready.guest, active: false, ready: false },
+  }), false);
 });
 
 test("Router enforces auth, cron secret, and safe error handling", async () => {

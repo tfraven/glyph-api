@@ -6,6 +6,7 @@ import { ApiError, statusForCode } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import { getDailyGameState, submitDailyGuess } from "./daily.js";
+import { consumeEndlessPlay, createRewardedAdSession, getEndlessWallet, processAdMobSsv } from "./wallet.js";
 import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
@@ -104,15 +105,16 @@ function bearer(req) {
     const match = typeof header === "string" ? /^Bearer\s+(.+)$/i.exec(header) : null;
     return match?.[1] ?? null;
 }
-function apiVersion(req) {
-    const header = req.headers["x-glyph-api-version"];
+export function parseApiVersionHeader(header) {
     if (header === undefined)
         return 1;
     if (header === "1")
         return 1;
     if (header === "2")
         return 2;
-    throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1 and 2.");
+    if (header === "3")
+        return 3;
+    throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1, 2, and 3.");
 }
 async function requireFirebaseUid(req) {
     const token = bearer(req);
@@ -153,7 +155,14 @@ async function dispatch(req, res) {
     const path = url.pathname.replace(/\/$/, "") || "/";
     if (method === "GET" && path === "/api/health")
         return respond(res, 200, { status: "ok" });
-    const version = apiVersion(req);
+    if (method === "GET" && path === "/api/ads/admob-ssv") {
+        if (!firebaseAdminCredentialsConfigured) {
+            throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing.");
+        }
+        const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
+        return respond(res, 200, await processAdMobSsv(rawQuery));
+    }
+    const version = parseApiVersionHeader(req.headers["x-glyph-api-version"]);
     if (!firebaseAdminCredentialsConfigured) {
         throw new ApiError("unavailable", firebaseAdminCredentialsError ?? "Glyph API Firebase credentials are missing. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel and redeploy.");
     }
@@ -174,6 +183,12 @@ async function dispatch(req, res) {
     const uid = await requireFirebaseUid(req);
     const body = await readJson(req);
     const request = apiRequest(uid, body, {}, version);
+    if (version >= 3 && method === "GET" && path === "/api/endless/wallet")
+        return respond(res, 200, await getEndlessWallet(request));
+    if (version >= 3 && method === "POST" && path === "/api/endless/consume")
+        return respond(res, 200, await consumeEndlessPlay(request));
+    if (version >= 3 && method === "POST" && path === "/api/ads/rewarded/session")
+        return respond(res, 200, await createRewardedAdSession(request));
     if (method === "POST" && path === "/api/social/username")
         return respond(res, 200, await changeGlyphUsername(request));
     if (method === "GET" && path === "/api/daily/state")
