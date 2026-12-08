@@ -7,7 +7,7 @@ import { getAuth } from "firebase-admin/auth";
 import "./firebase.js";
 import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { ApiError as HttpsError } from "./errors.js";
-import { guessWasAlreadyUsed, shouldStartQuickMatchCountdown } from "./matchTransitions.js";
+import { canFinalizeQuickMatchCountdown, guessWasAlreadyUsed, selectMatchWinnerUid, shouldStartQuickMatchCountdown, } from "./matchTransitions.js";
 const db = getFirestore();
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 const USERNAME_PATTERN = /^[a-z0-9_]{3,16}$/;
@@ -729,12 +729,47 @@ export async function setMatchReady(request) {
     });
     return { ready };
 }
+function startRoundOneInTx(tx, ref, matchId, players, timer, now) {
+    const participatingMembers = Object.fromEntries(players.map((player) => [player.uid, player]));
+    const round = 1;
+    tx.update(ref, {
+        status: "IN_PROGRESS",
+        currentRound: round,
+        members: participatingMembers,
+        participantUids: players.map((player) => player.uid),
+        currentRoundStartedAtMillis: now,
+        deadlineAtMillis: now + timer * 1000,
+        updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(privateRoundRef(matchId, round), { answer: randomAnswer(), startedAtMillis: now });
+    tx.set(ref.collection("rounds").doc(String(round)), {
+        number: round,
+        winnerUid: null,
+        pointsAwarded: {},
+        guessesUsed: {},
+        startedAtMillis: now,
+        deadlineAtMillis: now + timer * 1000,
+        status: "ACTIVE",
+    });
+}
+async function syncPresenceAndClearMatchInvites(matchId, invitedUids, participantUids, markInMatch) {
+    if (markInMatch && participantUids.length > 0) {
+        await Promise.all(participantUids.map((playerUid) => db.collection("presence").doc(playerUid).set({ state: "IN_MATCH", updatedAt: FieldValue.serverTimestamp() }, { merge: true })));
+    }
+    const removedInvites = db.batch();
+    const notJoinedUids = invitedUids.filter((playerUid) => !participantUids.includes(playerUid));
+    notJoinedUids.forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`lobby_${matchId}`)));
+    invitedUids.forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`duel_match_${matchId}`)));
+    if (notJoinedUids.length > 0 || invitedUids.length > 0)
+        await removedInvites.commit();
+}
 export async function startCustomMatch(request) {
     const uid = requireUid(request);
     const matchId = idField(request.data, "matchId");
     const ref = matchRef(matchId);
     const now = Date.now();
     let invitedUids = [];
+    let participantUids = [];
     await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists)
@@ -768,32 +803,14 @@ export async function startCustomMatch(request) {
             throw new HttpsError("failed-precondition", "At least two players must join.");
         if (players.some((m) => !m.ready))
             throw new HttpsError("failed-precondition", "Everyone who joined must be ready.");
-        const timer = Number(snap.get("timerSeconds"));
-        const participatingMembers = Object.fromEntries(players.map((player) => [player.uid, player]));
-        const round = 1;
-        tx.update(ref, {
-            status: "IN_PROGRESS", currentRound: round,
-            members: participatingMembers,
-            participantUids: players.map((player) => player.uid),
-            currentRoundStartedAtMillis: now, deadlineAtMillis: now + timer * 1000,
-            updatedAt: FieldValue.serverTimestamp(),
-        });
-        tx.set(privateRoundRef(matchId, round), { answer: randomAnswer(), startedAtMillis: now });
-        tx.set(ref.collection("rounds").doc(String(round)), {
-            number: round, winnerUid: null, pointsAwarded: {}, guessesUsed: {},
-            startedAtMillis: now, deadlineAtMillis: now + timer * 1000, status: "ACTIVE",
-        });
+        participantUids = players.map((player) => player.uid);
+        startRoundOneInTx(tx, ref, matchId, players, Number(snap.get("timerSeconds")), now);
     });
-    const activeMatch = await ref.get();
-    const participantUids = activeMatch.get("participantUids");
-    await Promise.all(participantUids.map((playerUid) => db.collection("presence").doc(playerUid).set({ state: "IN_MATCH", updatedAt: FieldValue.serverTimestamp() }, { merge: true })));
-    const removedInvites = db.batch();
-    const notJoinedUids = invitedUids.filter((playerUid) => !participantUids.includes(playerUid));
-    notJoinedUids
-        .forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`lobby_${matchId}`)));
-    invitedUids.forEach((playerUid) => removedInvites.delete(inboxRef(playerUid).doc(`duel_match_${matchId}`)));
-    if (notJoinedUids.length > 0 || invitedUids.length > 0)
-        await removedInvites.commit();
+    if (participantUids.length === 0) {
+        const activeMatch = await ref.get();
+        participantUids = activeMatch.get("participantUids") ?? [];
+    }
+    await syncPresenceAndClearMatchInvites(matchId, invitedUids, participantUids, true);
     return { started: true };
 }
 function marks(answer, guess) {
@@ -985,21 +1002,8 @@ async function finalizeMatch(tx, matchId, match, now, forcedWinnerUid, userSnaps
     const members = match.members;
     const uids = match.participantUids;
     const snapshots = userSnapshots ?? await Promise.all(uids.map((uid) => tx.get(userRef(uid))));
-    const ordered = [...uids].sort((a, b) => {
-        const ma = members[a];
-        const mb = members[b];
-        return Number(mb.active) - Number(ma.active)
-            || mb.points - ma.points
-            || average(ma.solveTimesMs) - average(mb.solveTimesMs);
-    });
-    let winnerUid = forcedWinnerUid === undefined ? ordered[0] ?? null : forcedWinnerUid;
-    if (forcedWinnerUid === undefined && winnerUid && ordered.length > 1) {
-        const first = members[ordered[0]];
-        const second = members[ordered[1]];
-        if (first.active === second.active && first.points === second.points && average(first.solveTimesMs) === average(second.solveTimesMs)) {
-            winnerUid = null;
-        }
-    }
+    const { winnerUid: computedWinnerUid } = selectMatchWinnerUid(uids, members);
+    const winnerUid = forcedWinnerUid === undefined ? computedWinnerUid : forcedWinnerUid;
     const score = uids.map((uid) => members[uid].roundWins).join("–");
     const winner = winnerUid ? members[winnerUid] : null;
     if (winnerUid && winner) {
@@ -1025,9 +1029,6 @@ async function finalizeMatch(tx, matchId, match, now, forcedWinnerUid, userSnaps
         matchCompletedAtMillis: now, updatedAt: FieldValue.serverTimestamp(),
     });
     await saveMatchHistory(tx, matchId, { ...match, members }, winnerUid, now, snapshots, ratingMap);
-}
-function average(values) {
-    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.MAX_SAFE_INTEGER;
 }
 export async function expireMatchRound(request) {
     const uid = requireUid(request);
@@ -1213,12 +1214,13 @@ export async function reconcileCustomMatches(matchIds) {
     const now = Date.now();
     const matchRefs = matchIds === undefined
         ? (await db.collection("matches")
-            .where("status", "in", ["IN_PROGRESS", "ROUND_COMPLETE"])
+            .where("status", "in", ["COUNTDOWN", "IN_PROGRESS", "ROUND_COMPLETE"])
             .limit(100)
             .get()).docs.map((doc) => doc.ref)
         : [...new Set(matchIds)].slice(0, 20).map((id) => matchRef(id));
     for (const matchDocumentRef of matchRefs) {
         try {
+            let countdownCleanup;
             await db.runTransaction(async (tx) => {
                 const snap = await tx.get(matchDocumentRef);
                 if (!snap.exists)
@@ -1226,6 +1228,22 @@ export async function reconcileCustomMatches(matchIds) {
                 const match = snap.data();
                 const members = match.members;
                 const uids = match.participantUids;
+                if (match.status === "COUNTDOWN") {
+                    const countdownEndsAtMillis = Number(match.countdownEndsAtMillis ?? 0);
+                    if (now < countdownEndsAtMillis)
+                        return;
+                    if (canFinalizeQuickMatchCountdown(String(match.status), countdownEndsAtMillis, now, members)) {
+                        const players = Object.values(members).filter((m) => m.joined && m.active);
+                        const participantUids = players.map((player) => player.uid);
+                        startRoundOneInTx(tx, matchDocumentRef, matchDocumentRef.id, players, Number(match.timerSeconds), now);
+                        countdownCleanup = { invitedUids: Object.keys(members), participantUids, started: true };
+                    }
+                    else {
+                        tx.update(matchDocumentRef, { status: "CANCELLED", updatedAt: FieldValue.serverTimestamp() });
+                        countdownCleanup = { invitedUids: Object.keys(members), participantUids: [], started: false };
+                    }
+                    return;
+                }
                 if (match.status === "ROUND_COMPLETE") {
                     if (now - Number(match.roundResolvedAtMillis ?? 0) < 1_200)
                         return;
@@ -1305,6 +1323,9 @@ export async function reconcileCustomMatches(matchIds) {
                     }
                 }
             });
+            if (countdownCleanup) {
+                await syncPresenceAndClearMatchInvites(matchDocumentRef.id, countdownCleanup.invitedUids, countdownCleanup.participantUids, countdownCleanup.started);
+            }
         }
         catch (error) {
             console.error(`Failed to reconcile match ${matchDocumentRef.id}`, error);

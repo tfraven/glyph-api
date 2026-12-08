@@ -18,3 +18,29 @@ export function guessWasAlreadyUsed(guesses, guess) {
 export function dailyRequestWasAlreadyApplied(requestIds, requestId) {
     return requestIds.includes(requestId);
 }
+function averageSolveTime(values) {
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.MAX_SAFE_INTEGER;
+}
+/** Orders participants by active status, round wins, points, and faster average solve time. */
+export function selectMatchWinnerUid(uids, members) {
+    const ordered = [...uids].sort((a, b) => {
+        const ma = members[a];
+        const mb = members[b];
+        return Number(mb.active) - Number(ma.active)
+            || mb.roundWins - ma.roundWins
+            || mb.points - ma.points
+            || averageSolveTime(ma.solveTimesMs) - averageSolveTime(mb.solveTimesMs);
+    });
+    let winnerUid = ordered[0] ?? null;
+    if (winnerUid && ordered.length > 1) {
+        const first = members[ordered[0]];
+        const second = members[ordered[1]];
+        if (first.active === second.active &&
+            first.roundWins === second.roundWins &&
+            first.points === second.points &&
+            averageSolveTime(first.solveTimesMs) === averageSolveTime(second.solveTimesMs)) {
+            winnerUid = null;
+        }
+    }
+    return { ordered, winnerUid };
+}

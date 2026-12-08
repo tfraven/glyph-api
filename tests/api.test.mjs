@@ -9,8 +9,8 @@ import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "..
 import { handleRequest } from "../dist/router.js";
 import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "../dist/admob.js";
 import { normalizeDailyGuessSubmission } from "../dist/dailyValidation.js";
-import { addVerifiedDailyResult } from "../dist/leaderboardProjection.js";
-import { canFinalizeQuickMatchCountdown, guessWasAlreadyUsed, dailyRequestWasAlreadyApplied, shouldStartQuickMatchCountdown } from "../dist/matchTransitions.js";
+import { addVerifiedDailyResult, rebuildDailyProjectionsFromGames } from "../dist/leaderboardProjection.js";
+import { canFinalizeQuickMatchCountdown, guessWasAlreadyUsed, dailyRequestWasAlreadyApplied, selectMatchWinnerUid, shouldStartQuickMatchCountdown } from "../dist/matchTransitions.js";
 import { parseApiVersionHeader } from "../dist/router.js";
 import {
   advanceMatchRound,
@@ -353,4 +353,38 @@ test("Billing validation rejects invalid tokens, plans, and malformed RTDN paylo
     message: { data: Buffer.from(JSON.stringify({ packageName: "other.app" })).toString("base64") },
   });
   assert.deepEqual(ignored, { ignored: true });
+});
+
+test("rebuildDailyProjectionsFromGames backfills streaks and monthly buckets accurately", () => {
+  const rebuilt = rebuildDailyProjectionsFromGames([
+    { date: "2026-11-30", won: true, guessesUsed: 3 },
+    { date: "2026-12-01", won: true, guessesUsed: 4 },
+    { date: "2026-12-03", won: false, guessesUsed: 6 },
+    { date: "2026-12-04", won: true, guessesUsed: 2 },
+    { date: "2026-12-04", won: false, guessesUsed: 6 }, // duplicate date ignored when won already exists
+  ]);
+  assert.deepEqual(rebuilt.overall, {
+    dailyWins: 3,
+    dailyGamesPlayed: 4,
+    dailyWinPercent: 75,
+    currentStreak: 1,
+    maxStreak: 2,
+    lastDailyDate: "2026-12-04",
+  });
+  assert.deepEqual(rebuilt.byMonth.get("2026-11"), { wins: 1, gamesPlayed: 1, winPercent: 100 });
+  assert.deepEqual(rebuilt.byMonth.get("2026-12"), { wins: 2, gamesPlayed: 3, winPercent: 67 });
+});
+
+test("selectMatchWinnerUid ranks by active status, roundWins, points, and solve time", () => {
+  const { winnerUid } = selectMatchWinnerUid(["a", "b"], {
+    a: { active: true, roundWins: 2, points: 500, solveTimesMs: [40_000, 45_000] },
+    b: { active: true, roundWins: 1, points: 500, solveTimesMs: [10_000] },
+  });
+  assert.equal(winnerUid, "a");
+
+  const tie = selectMatchWinnerUid(["a", "b"], {
+    a: { active: true, roundWins: 1, points: 350, solveTimesMs: [20_000] },
+    b: { active: true, roundWins: 1, points: 350, solveTimesMs: [20_000] },
+  });
+  assert.equal(tie.winnerUid, null);
 });

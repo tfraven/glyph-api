@@ -15,6 +15,9 @@ const moduleDirectory = dirname(fileURLToPath(import.meta.url));
 const answerWords = readWords("glyph-answers.bin");
 const acceptedWords = readWords("glyph-guesses.bin");
 answerWords.forEach((word) => acceptedWords.add(word));
+const dailyAnswerCache = new Map<string, string>();
+const RECENT_PUZZLE_LOOKBACK_DAYS = 14;
+const MAX_DAILY_CACHE_SIZE = 30;
 
 type DailyProgress = {
   guesses: string[];
@@ -61,10 +64,36 @@ function previousDate(date: string): string {
   return day.toISOString().slice(0, 10);
 }
 
-function randomAnswer(): string {
-  const words = [...answerWords];
-  if (words.length === 0) throw new ApiError("internal", "The Daily word list is unavailable.");
-  return words[randomInt(words.length)]!;
+function cacheDailyAnswer(date: string, answer: string): void {
+  if (dailyAnswerCache.size >= MAX_DAILY_CACHE_SIZE && !dailyAnswerCache.has(date)) {
+    const oldestKey = dailyAnswerCache.keys().next().value;
+    if (oldestKey !== undefined) dailyAnswerCache.delete(oldestKey);
+  }
+  dailyAnswerCache.set(date, answer);
+}
+
+function randomAnswer(excluded: ReadonlySet<string> = new Set()): string {
+  const allWords = [...answerWords];
+  if (allWords.length === 0) throw new ApiError("internal", "The Daily word list is unavailable.");
+  const eligible = excluded.size > 0 ? allWords.filter((word) => !excluded.has(word)) : allWords;
+  const pool = eligible.length > 0 ? eligible : allWords;
+  return pool[randomInt(pool.length)]!;
+}
+
+async function recentDailyAnswers(date: string): Promise<Set<string>> {
+  const recentDates: string[] = [];
+  let cursor = date;
+  for (let i = 0; i < RECENT_PUZZLE_LOOKBACK_DAYS; i++) {
+    cursor = previousDate(cursor);
+    recentDates.push(cursor);
+  }
+  const snapshots = await db.getAll(...recentDates.map((d) => puzzleRef(d)));
+  const excluded = new Set<string>();
+  snapshots.forEach((snap) => {
+    const word = snap.get("answer");
+    if (typeof word === "string" && /^[a-z]{5}$/.test(word)) excluded.add(word);
+  });
+  return excluded;
 }
 
 function marks(answer: string, guess: string): string[] {
@@ -86,7 +115,19 @@ function marks(answer: string, guess: string): string[] {
 }
 
 async function ensureDailyPuzzle(date: string): Promise<string> {
+  const cached = dailyAnswerCache.get(date);
+  if (cached && /^[a-z]{5}$/.test(cached)) return cached;
+
   const ref = puzzleRef(date);
+  const existing = await ref.get();
+  if (existing.exists) {
+    const existingAnswer = String(existing.get("answer") ?? "");
+    if (!/^[a-z]{5}$/.test(existingAnswer)) throw new ApiError("internal", "The Daily puzzle is unavailable.");
+    cacheDailyAnswer(date, existingAnswer);
+    return existingAnswer;
+  }
+
+  const excluded = await recentDailyAnswers(date);
   let answer = "";
   await db.runTransaction(async (tx) => {
     const snapshot = await tx.get(ref);
@@ -94,10 +135,11 @@ async function ensureDailyPuzzle(date: string): Promise<string> {
       answer = String(snapshot.get("answer") ?? "");
       return;
     }
-    answer = randomAnswer();
+    answer = randomAnswer(excluded);
     tx.create(ref, { date, answer, createdAt: FieldValue.serverTimestamp() });
   });
   if (!/^[a-z]{5}$/.test(answer)) throw new ApiError("internal", "The Daily puzzle is unavailable.");
+  cacheDailyAnswer(date, answer);
   return answer;
 }
 
@@ -146,6 +188,7 @@ export async function submitDailyGuess(request: ApiRequest) {
   const userDocument = db.collection("users").doc(uid);
   const profileDocument = db.collection("publicProfiles").doc(uid);
   const dailyProjection = db.collection("dailyLeaderboard").doc(uid);
+  const dailyDateProjection = db.collection("dailyLeaderboards").doc(date).collection("players").doc(uid);
   const statsProjection = db.collection("leaderboardStats").doc(uid);
   const monthKey = date.slice(0, 7);
   const monthlyProjection = db.collection("monthlyLeaderboards").doc(monthKey).collection("players").doc(uid);
@@ -207,58 +250,66 @@ export async function submitDailyGuess(request: ApiRequest) {
       // Update bounded projections in the same transaction as the server-verified result.
       // The only history read is yesterday's document; leaderboard sync never scans all games.
       if (historySnapshot.get("verifiedDaily") !== true) {
-        const username = profileSnapshot.get("username") ?? userSnapshot.get("username");
-        if (typeof username === "string" && username.length > 0) {
-          const existingStats = statsSnapshot.data() ?? {};
-          const existingDaily = dailySnapshot.data() ?? {};
-          const previousDateKey = previousDate(date);
-          const lastDailyDate = typeof existingStats.lastDailyDate === "string"
-            ? existingStats.lastDailyDate
-            : typeof existingDaily.lastDailyDate === "string" ? existingDaily.lastDailyDate : previousDateKey;
-          const previousProjection = {
-            dailyWins: Number(existingStats.dailyWins ?? existingDaily.wins ?? 0),
-            dailyGamesPlayed: Number(existingStats.dailyGamesPlayed ?? existingDaily.gamesPlayed ?? 0),
-            currentStreak: Number(existingStats.currentStreak ?? existingDaily.currentStreak ?? 0),
-            maxStreak: Number(existingStats.maxStreak ?? existingDaily.maxStreak ?? 0),
-          };
-          const monthData = monthlySnapshot.data() ?? {};
-          const projected = addVerifiedDailyResult(previousProjection, {
-            wins: Number(monthData.wins ?? 0),
-            gamesPlayed: Number(monthData.gamesPlayed ?? 0),
-          }, solved, lastDailyDate === previousDateKey && yesterdaySnapshot.get("verifiedDaily") === true && yesterdaySnapshot.get("won") === true);
-          const photoUrl = profileSnapshot.get("photoUrl") ?? null;
-          const duelRating = Number(userSnapshot.get("duelRating") ?? profileSnapshot.get("duelRating") ?? 1000);
-          const updatedAt = FieldValue.serverTimestamp();
-          const projection = {
-            uid, username, photoUrl, duelRating,
-            dailyWins: projected.daily.dailyWins,
-            dailyGamesPlayed: projected.daily.dailyGamesPlayed,
-            dailyWinPercent: projected.daily.winPercent,
-            currentStreak: projected.daily.currentStreak,
-            maxStreak: projected.daily.maxStreak,
-            lastDailyDate: date,
-            verifiedDaily: true,
-            updatedAt,
-          };
-          tx.set(dailyProjection, {
-            uid, username, wins: projected.daily.dailyWins,
-            gamesPlayed: projected.daily.dailyGamesPlayed,
-            winPercent: projected.daily.winPercent,
-            currentStreak: projected.daily.currentStreak,
-            maxStreak: projected.daily.maxStreak,
-            lastDailyDate: date,
-            verifiedDaily: true,
-            updatedAt,
-          });
-          tx.set(statsProjection, projection);
-          tx.set(monthlyProjection, {
-            ...projection,
-            wins: projected.monthly.wins,
-            gamesPlayed: projected.monthly.gamesPlayed,
-            winPercent: projected.monthly.winPercent,
-            monthKey,
-          });
-        }
+        const rawUsername = profileSnapshot.get("username") ?? userSnapshot.get("username");
+        const username = typeof rawUsername === "string" && rawUsername.length > 0 ? rawUsername : "";
+        const existingStats = statsSnapshot.data() ?? {};
+        const existingDaily = dailySnapshot.data() ?? {};
+        const previousDateKey = previousDate(date);
+        const lastDailyDate = typeof existingStats.lastDailyDate === "string"
+          ? existingStats.lastDailyDate
+          : typeof existingDaily.lastDailyDate === "string" ? existingDaily.lastDailyDate : previousDateKey;
+        const previousProjection = {
+          dailyWins: Number(existingStats.dailyWins ?? existingDaily.wins ?? 0),
+          dailyGamesPlayed: Number(existingStats.dailyGamesPlayed ?? existingDaily.gamesPlayed ?? 0),
+          currentStreak: Number(existingStats.currentStreak ?? existingDaily.currentStreak ?? 0),
+          maxStreak: Number(existingStats.maxStreak ?? existingDaily.maxStreak ?? 0),
+        };
+        const monthData = monthlySnapshot.data() ?? {};
+        const projected = addVerifiedDailyResult(previousProjection, {
+          wins: Number(monthData.wins ?? 0),
+          gamesPlayed: Number(monthData.gamesPlayed ?? 0),
+        }, solved, lastDailyDate === previousDateKey && yesterdaySnapshot.get("verifiedDaily") === true && yesterdaySnapshot.get("won") === true);
+        const photoUrl = profileSnapshot.get("photoUrl") ?? null;
+        const duelRating = Number(userSnapshot.get("duelRating") ?? profileSnapshot.get("duelRating") ?? 1000);
+        const updatedAt = FieldValue.serverTimestamp();
+        const projection = {
+          uid, username, photoUrl, duelRating,
+          dailyWins: projected.daily.dailyWins,
+          dailyGamesPlayed: projected.daily.dailyGamesPlayed,
+          dailyWinPercent: projected.daily.winPercent,
+          currentStreak: projected.daily.currentStreak,
+          maxStreak: projected.daily.maxStreak,
+          lastDailyDate: date,
+          verifiedDaily: true,
+          updatedAt,
+        };
+        tx.set(dailyProjection, {
+          uid, username, wins: projected.daily.dailyWins,
+          gamesPlayed: projected.daily.dailyGamesPlayed,
+          winPercent: projected.daily.winPercent,
+          currentStreak: projected.daily.currentStreak,
+          maxStreak: projected.daily.maxStreak,
+          lastDailyDate: date,
+          verifiedDaily: true,
+          updatedAt,
+        });
+        tx.set(dailyDateProjection, {
+          ...projection,
+          wins: solved ? 1 : 0,
+          won: solved,
+          guessesUsed: nextGuesses.length,
+          gamesPlayed: projected.daily.dailyGamesPlayed,
+          winPercent: projected.daily.winPercent,
+          date,
+        });
+        tx.set(statsProjection, projection);
+        tx.set(monthlyProjection, {
+          ...projection,
+          wins: projected.monthly.wins,
+          gamesPlayed: projected.monthly.gamesPlayed,
+          winPercent: projected.monthly.winPercent,
+          monthKey,
+        });
       }
     }
     result = publicState(date, nextProgress, answer);

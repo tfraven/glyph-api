@@ -1,6 +1,7 @@
 import "./firebase.js";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { ApiError } from "./errors.js";
+import { rebuildDailyProjectionsFromGames } from "./leaderboardProjection.js";
 const db = getFirestore();
 function requireUid(request) {
     const uid = request.auth?.uid;
@@ -24,9 +25,10 @@ function leaderboardRow(uid, data, scoreField, requireVerifiedDaily = false) {
         currentStreak: Number(data.currentStreak ?? 0),
         maxStreak: Number(data.maxStreak ?? 0),
         duelRating: Number(data.duelRating ?? 1000),
+        ...(typeof data.guessesUsed === "number" ? { _guessesUsed: data.guessesUsed } : {}),
     };
 }
-/** Refreshes names and ratings from bounded projections; verified game writes maintain scores. */
+/** Refreshes names and ratings from bounded projections, or backfills once if projections are missing. */
 export async function syncLeaderboardStats(request) {
     const uid = requireUid(request);
     const userRef = db.collection("users").doc(uid);
@@ -36,8 +38,9 @@ export async function syncLeaderboardStats(request) {
     const today = new Date().toISOString().slice(0, 10);
     const monthKey = today.slice(0, 7);
     const monthlyRef = db.collection("monthlyLeaderboards").doc(monthKey).collection("players").doc(uid);
-    const [profileSnap, publicSnap, dailySnap, statsSnap, monthlySnap] = await Promise.all([
-        userRef.get(), publicRef.get(), dailyRef.get(), statsRef.get(), monthlyRef.get(),
+    const todayDailyRef = db.collection("dailyLeaderboards").doc(today).collection("players").doc(uid);
+    const [profileSnap, publicSnap, dailySnap, statsSnap, monthlySnap, todayDailySnap] = await Promise.all([
+        userRef.get(), publicRef.get(), dailyRef.get(), statsRef.get(), monthlyRef.get(), todayDailyRef.get(),
     ]);
     const username = publicSnap.get("username") ?? profileSnap.get("username");
     if (typeof username !== "string" || username.length === 0) {
@@ -48,6 +51,76 @@ export async function syncLeaderboardStats(request) {
     const updatedAt = FieldValue.serverTimestamp();
     const batch = db.batch();
     batch.set(publicRef, { uid, username, photoUrl, duelRating, updatedAt }, { merge: true });
+    if (!statsSnap.exists) {
+        const gamesSnap = await userRef.collection("games").where("verifiedDaily", "==", true).get();
+        const verifiedGames = gamesSnap.docs.map((doc) => ({
+            date: String(doc.get("date") ?? ""),
+            won: doc.get("won") === true,
+            guessesUsed: Number(doc.get("guessesUsed") ?? 6),
+        }));
+        const rebuilt = rebuildDailyProjectionsFromGames(verifiedGames);
+        if (rebuilt.overall.dailyGamesPlayed > 0) {
+            const projection = {
+                uid,
+                username,
+                photoUrl,
+                duelRating,
+                dailyWins: rebuilt.overall.dailyWins,
+                dailyGamesPlayed: rebuilt.overall.dailyGamesPlayed,
+                dailyWinPercent: rebuilt.overall.dailyWinPercent,
+                currentStreak: rebuilt.overall.currentStreak,
+                maxStreak: rebuilt.overall.maxStreak,
+                lastDailyDate: rebuilt.overall.lastDailyDate,
+                verifiedDaily: true,
+                updatedAt,
+            };
+            batch.set(statsRef, projection, { merge: true });
+            batch.set(dailyRef, {
+                uid,
+                username,
+                wins: rebuilt.overall.dailyWins,
+                gamesPlayed: rebuilt.overall.dailyGamesPlayed,
+                winPercent: rebuilt.overall.dailyWinPercent,
+                currentStreak: rebuilt.overall.currentStreak,
+                maxStreak: rebuilt.overall.maxStreak,
+                lastDailyDate: rebuilt.overall.lastDailyDate,
+                verifiedDaily: true,
+                updatedAt,
+            }, { merge: true });
+            for (const [mKey, monthStats] of rebuilt.byMonth.entries()) {
+                const mRef = db.collection("monthlyLeaderboards").doc(mKey).collection("players").doc(uid);
+                batch.set(mRef, {
+                    ...projection,
+                    wins: monthStats.wins,
+                    gamesPlayed: monthStats.gamesPlayed,
+                    winPercent: monthStats.winPercent,
+                    monthKey: mKey,
+                }, { merge: true });
+            }
+            const todayGame = rebuilt.byDate.get(today);
+            if (todayGame) {
+                batch.set(todayDailyRef, {
+                    ...projection,
+                    wins: todayGame.won ? 1 : 0,
+                    won: todayGame.won,
+                    guessesUsed: todayGame.guessesUsed,
+                    gamesPlayed: rebuilt.overall.dailyGamesPlayed,
+                    winPercent: rebuilt.overall.dailyWinPercent,
+                    date: today,
+                }, { merge: true });
+            }
+            await batch.commit();
+            const rebuiltMonth = rebuilt.byMonth.get(monthKey);
+            return {
+                synced: true,
+                dailyWins: rebuilt.overall.dailyWins,
+                monthlyWins: rebuiltMonth?.wins ?? 0,
+                duelRating,
+                verifiedDaily: true,
+                monthKey,
+            };
+        }
+    }
     const existingStats = statsSnap.data() ?? {};
     const existingDaily = dailySnap.data() ?? {};
     const verifiedDaily = existingStats.verifiedDaily === true || existingDaily.verifiedDaily === true;
@@ -57,6 +130,8 @@ export async function syncLeaderboardStats(request) {
         batch.set(statsRef, { uid, username, photoUrl, duelRating, updatedAt }, { merge: true });
     if (monthlySnap.exists)
         batch.set(monthlyRef, { uid, username, photoUrl, duelRating, updatedAt }, { merge: true });
+    if (todayDailySnap.exists)
+        batch.set(todayDailyRef, { uid, username, photoUrl, duelRating, updatedAt }, { merge: true });
     await batch.commit();
     return {
         synced: true,
@@ -74,7 +149,8 @@ export async function getGlyphLeaderboard(request) {
     if (category !== "daily" && category !== "monthly" && category !== "overall" && category !== "friends" && category !== "duels") {
         throw new ApiError("invalid-argument", "Choose a valid leaderboard.");
     }
-    const monthKey = new Date().toISOString().slice(0, 7);
+    const today = new Date().toISOString().slice(0, 10);
+    const monthKey = today.slice(0, 7);
     let rows = [];
     if (category === "duels") {
         const snap = await db.collection("publicProfiles").orderBy("duelRating", "desc").limit(100).get();
@@ -104,22 +180,34 @@ export async function getGlyphLeaderboard(request) {
             .where("verifiedDaily", "==", true).orderBy("wins", "desc").limit(100).get();
         rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "wins", true)).filter((row) => row !== null);
     }
-    else {
-        const collection = category === "daily" ? "dailyLeaderboard" : "leaderboardStats";
-        const scoreField = category === "daily" ? "wins" : "dailyWins";
-        const snap = await db.collection(collection).where("verifiedDaily", "==", true)
-            .orderBy(scoreField, "desc").limit(100).get();
-        if (category === "daily") {
-            const profiles = await Promise.all(snap.docs.map((doc) => db.collection("publicProfiles").doc(doc.id).get()));
-            rows = snap.docs.map((doc, index) => leaderboardRow(doc.id, {
-                ...doc.data(), photoUrl: profiles[index]?.get("photoUrl") ?? null,
-            }, "wins", true)).filter((row) => row !== null);
-        }
-        else {
-            rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "dailyWins", true))
-                .filter((row) => row !== null);
-        }
+    else if (category === "daily") {
+        const snap = await db.collection("dailyLeaderboards").doc(today).collection("players")
+            .where("verifiedDaily", "==", true).orderBy("wins", "desc").limit(100).get();
+        rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "wins", true)).filter((row) => row !== null);
     }
-    rows.sort((a, b) => b.score - a.score || b.winPercent - a.winPercent || b.currentStreak - a.currentStreak || a.username.localeCompare(b.username));
-    return { category, monthKey: category === "monthly" ? monthKey : null, entries: rows.map((row, index) => ({ ...row, rank: index + 1 })) };
+    else {
+        const snap = await db.collection("leaderboardStats").where("verifiedDaily", "==", true)
+            .orderBy("dailyWins", "desc").limit(100).get();
+        rows = snap.docs.map((doc) => leaderboardRow(doc.id, doc.data(), "dailyWins", true))
+            .filter((row) => row !== null);
+    }
+    rows.sort((a, b) => {
+        const scoreDiff = b.score - a.score;
+        if (scoreDiff !== 0)
+            return scoreDiff;
+        if (category === "daily") {
+            const guessDiff = Number(a._guessesUsed ?? 99) - Number(b._guessesUsed ?? 99);
+            if (guessDiff !== 0)
+                return guessDiff;
+        }
+        return b.winPercent - a.winPercent || b.currentStreak - a.currentStreak || a.username.localeCompare(b.username);
+    });
+    return {
+        category,
+        monthKey: category === "monthly" ? monthKey : null,
+        entries: rows.map((row, index) => {
+            const { _guessesUsed: _, ...cleanRow } = row;
+            return { ...cleanRow, rank: index + 1 };
+        }),
+    };
 }
