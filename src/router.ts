@@ -46,6 +46,7 @@ function respond(res: ServerResponse, status: number, payload: unknown): void {
     "cross-origin-resource-policy": "same-origin",
     "permissions-policy": "camera=(), microphone=(), geolocation=()",
     "strict-transport-security": "max-age=31536000",
+    "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   });
   res.end(JSON.stringify(payload));
 }
@@ -78,7 +79,7 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
       } catch {
         return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
       }
-      if (Buffer.byteLength(serialized, "utf8") > MAX_REQUEST_BODY_BYTES) {
+      if (typeof serialized !== "string" || Buffer.byteLength(serialized, "utf8") > MAX_REQUEST_BODY_BYTES) {
         return Promise.reject(new ApiError("resource-exhausted", "Request body is too large."));
       }
       return Promise.resolve(existingBody as Record<string, unknown>);

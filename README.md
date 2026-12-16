@@ -74,7 +74,7 @@ Do not commit local credential files.
 
 All player routes require `Authorization: Bearer <Firebase ID token>`. The API never trusts a uid supplied in the JSON body.
 
-API behavior is versioned with the `X-Glyph-API-Version` request header. Requests without the header use version 1, preserving compatibility with previously released Android builds. Version 2 enables the quick-match ready countdown; the current Android client sends version 2. Supported values are `1` and `2`. Quick-match documents without `quickMatchApiVersion` remain on version 1 behavior.
+API behavior is versioned with the `X-Glyph-API-Version` request header. Requests without the header use version 1, preserving compatibility with previously released Android builds. Version 2 enables the quick-match ready countdown. Version 3 adds the server-owned Endless wallet, idempotent play consumption, and rewarded-ad sessions; the current Android client sends version 3. Supported values are `1`, `2`, and `3`. Quick-match documents without `quickMatchApiVersion` remain on version 1 behavior.
 
 Friend duels are single-round matches. Custom lobbies remain best-of-five.
 

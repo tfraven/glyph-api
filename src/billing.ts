@@ -105,7 +105,8 @@ export async function verifyGlyphSubscription(request: ApiRequest) {
   const uid = requiredUid(request);
   const purchaseToken = request.data?.purchaseToken;
   const productId = request.data?.productId;
-  if (typeof purchaseToken !== "string" || purchaseToken.length < 20 ||
+  if (typeof purchaseToken !== "string" || purchaseToken.length < 20 || purchaseToken.length > 2_048 ||
+      /[\u0000-\u001f\u007f]/.test(purchaseToken) ||
       typeof productId !== "string" || !PRODUCT_IDS.has(productId)) {
     throw new ApiError("invalid-argument", "The subscription details are invalid.");
   }

@@ -16,6 +16,11 @@ function respond(res, status, payload) {
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
+        "x-frame-options": "DENY",
+        "cross-origin-resource-policy": "same-origin",
+        "permissions-policy": "camera=(), microphone=(), geolocation=()",
+        "strict-transport-security": "max-age=31536000",
+        "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     });
     res.end(JSON.stringify(payload));
 }
@@ -45,6 +50,16 @@ function readJson(req) {
         if (Buffer.isBuffer(existingBody))
             return Promise.resolve().then(() => parseJsonObject(existingBody.toString("utf8")));
         if (typeof existingBody === "object" && !Array.isArray(existingBody)) {
+            let serialized;
+            try {
+                serialized = JSON.stringify(existingBody);
+            }
+            catch {
+                return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
+            }
+            if (typeof serialized !== "string" || Buffer.byteLength(serialized, "utf8") > MAX_REQUEST_BODY_BYTES) {
+                return Promise.reject(new ApiError("resource-exhausted", "Request body is too large."));
+            }
             return Promise.resolve(existingBody);
         }
         return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
@@ -65,7 +80,7 @@ function readJson(req) {
             if (settled)
                 return;
             total += chunk.length;
-            if (total > 1_048_576) {
+            if (total > MAX_REQUEST_BODY_BYTES) {
                 fail(new ApiError("resource-exhausted", "Request body is too large."));
                 req.destroy();
                 return;
@@ -89,12 +104,18 @@ function readJson(req) {
 }
 function decodeParam(value) {
     try {
-        return decodeURIComponent(value);
+        const decoded = decodeURIComponent(value);
+        if (!decoded || decoded.length > 128 || decoded.includes("/") || decoded === "." || decoded === ".." || /[\u0000-\u001f\u007f]/.test(decoded)) {
+            throw new Error("Invalid route parameter.");
+        }
+        return decoded;
     }
     catch {
         throw new ApiError("invalid-argument", "Invalid route parameter.");
     }
 }
+const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_ADMOB_QUERY_BYTES = 8_192;
 function secretsEqual(a, b) {
     const hashA = createHash("sha256").update(a).digest();
     const hashB = createHash("sha256").update(b).digest();
@@ -157,6 +178,9 @@ async function dispatch(req, res) {
         return respond(res, 200, { status: "ok" });
     if (method === "GET" && path === "/api/ads/admob-ssv") {
         const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
+        if (Buffer.byteLength(rawQuery, "utf8") > MAX_ADMOB_QUERY_BYTES) {
+            throw new ApiError("resource-exhausted", "The AdMob reward callback is too large.");
+        }
         if (!rawQuery)
             return respond(res, 200, { status: "ready", credited: false });
         const probeParams = new URLSearchParams(rawQuery);
@@ -272,8 +296,10 @@ export async function handleRequest(req, res) {
         if (res.headersSent || res.destroyed)
             return;
         const apiError = error instanceof ApiError ? error : new ApiError("internal", "The request could not be completed.");
-        if (!(error instanceof ApiError))
-            console.error("Glyph API request failed", error);
+        if (!(error instanceof ApiError)) {
+            const name = error instanceof Error ? error.name : "UnknownError";
+            console.error("Glyph API request failed", { method: req.method ?? "UNKNOWN", name });
+        }
         respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
     });
 }
