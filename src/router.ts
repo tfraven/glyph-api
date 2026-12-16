@@ -42,6 +42,10 @@ function respond(res: ServerResponse, status: number, payload: unknown): void {
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY",
+    "cross-origin-resource-policy": "same-origin",
+    "permissions-policy": "camera=(), microphone=(), geolocation=()",
+    "strict-transport-security": "max-age=31536000",
   });
   res.end(JSON.stringify(payload));
 }
@@ -68,6 +72,15 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     if (typeof existingBody === "string") return Promise.resolve().then(() => parseJsonObject(existingBody));
     if (Buffer.isBuffer(existingBody)) return Promise.resolve().then(() => parseJsonObject(existingBody.toString("utf8")));
     if (typeof existingBody === "object" && !Array.isArray(existingBody)) {
+      let serialized: string | undefined;
+      try {
+        serialized = JSON.stringify(existingBody);
+      } catch {
+        return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
+      }
+      if (Buffer.byteLength(serialized, "utf8") > MAX_REQUEST_BODY_BYTES) {
+        return Promise.reject(new ApiError("resource-exhausted", "Request body is too large."));
+      }
       return Promise.resolve(existingBody as Record<string, unknown>);
     }
     return Promise.reject(new ApiError("invalid-argument", "Request body must be a JSON object."));
@@ -87,7 +100,7 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
     req.on("data", (chunk: Buffer) => {
       if (settled) return;
       total += chunk.length;
-      if (total > 1_048_576) {
+      if (total > MAX_REQUEST_BODY_BYTES) {
         fail(new ApiError("resource-exhausted", "Request body is too large."));
         req.destroy();
         return;
@@ -110,11 +123,18 @@ function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
 
 function decodeParam(value: string): string {
   try {
-    return decodeURIComponent(value);
+    const decoded = decodeURIComponent(value);
+    if (!decoded || decoded.length > 128 || decoded.includes("/") || decoded === "." || decoded === ".." || /[\u0000-\u001f\u007f]/.test(decoded)) {
+      throw new Error("Invalid route parameter.");
+    }
+    return decoded;
   } catch {
     throw new ApiError("invalid-argument", "Invalid route parameter.");
   }
 }
+
+const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_ADMOB_QUERY_BYTES = 8_192;
 
 function secretsEqual(a: string, b: string): boolean {
   const hashA = createHash("sha256").update(a).digest();
@@ -180,6 +200,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (method === "GET" && path === "/api/health") return respond(res, 200, { status: "ok" });
   if (method === "GET" && path === "/api/ads/admob-ssv") {
     const rawQuery = (req.url ?? "").split("?", 2)[1]?.split("#", 1)[0] ?? "";
+    if (Buffer.byteLength(rawQuery, "utf8") > MAX_ADMOB_QUERY_BYTES) {
+      throw new ApiError("resource-exhausted", "The AdMob reward callback is too large.");
+    }
     if (!rawQuery) return respond(res, 200, { status: "ready", credited: false });
     const probeParams = new URLSearchParams(rawQuery);
     // The AdMob console's URL verifier leaves these optional test fields blank.
@@ -279,7 +302,10 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse): 
   await dispatch(req, res).catch((error: unknown) => {
     if (res.headersSent || res.destroyed) return;
     const apiError = error instanceof ApiError ? error : new ApiError("internal", "The request could not be completed.");
-    if (!(error instanceof ApiError)) console.error("Glyph API request failed", error);
+    if (!(error instanceof ApiError)) {
+      const name = error instanceof Error ? error.name : "UnknownError";
+      console.error("Glyph API request failed", { method: req.method ?? "UNKNOWN", name });
+    }
     respond(res, statusForCode(apiError.code), { error: { code: apiError.code, message: apiError.message } });
   });
 }
