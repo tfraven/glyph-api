@@ -7,7 +7,6 @@ import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "./admob.js";
 const db = getFirestore();
 const STARTING_ENDLESS_CREDITS = 5;
 const AD_REWARD_CREDITS = 5;
-const AD_REWARD_ITEM = "endless_plays";
 const DEFAULT_AD_UNIT = "ca-app-pub-4715061326676029/4247062180";
 const AD_UNIT_ID = process.env.ADMOB_REWARDED_AD_UNIT_ID?.trim() || DEFAULT_AD_UNIT;
 const AD_KEYS_URL = "https://gstatic.com/admob/reward/verifier-keys.json";
@@ -159,11 +158,13 @@ export async function processAdMobSsv(query: string) {
     userId && userId.length <= 128 && !/[\\/\u0000-\u001f]/.test(userId) &&
     customData && /^[A-Za-z0-9_-]{43}$/.test(customData) &&
     transactionId && transactionId.length <= 256 && !/[\u0000-\u001f]/.test(transactionId) &&
-    callback.adUnit && callback.rewardItem && callback.rewardAmount !== undefined
+    callback.adUnit
   );
   if (!canCredit) return { credited: false, duplicate: false, verificationOnly: true };
 
-  if (callback.rewardItem !== AD_REWARD_ITEM || callback.rewardAmount !== AD_REWARD_CREDITS || callback.adUnit !== AD_UNIT_ID) {
+  // The app's five-play reward is fixed by its one-time server session. AdMob's
+  // signed item/amount labels can differ from the app reward and must not strand it.
+  if (callback.adUnit !== AD_UNIT_ID) {
     return { credited: false, duplicate: false, verificationOnly: true };
   }
 
