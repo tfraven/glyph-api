@@ -153,6 +153,35 @@ export async function getDailyGameState(request) {
     const snapshot = await progressRef(uid, date).get();
     return publicState(date, snapshot.data(), answer);
 }
+export async function getDailyHint(request) {
+    const uid = requireUid(request);
+    const date = currentPuzzleDate();
+    const answer = await ensureDailyPuzzle(date);
+    const progress = await progressRef(uid, date).get();
+    if (progress.get("solved") === true || progress.get("failed") === true) {
+        throw new ApiError("failed-precondition", "Today's Daily puzzle is already complete.");
+    }
+    const isFree = request.data.free === true;
+    if (request.data.free !== undefined && typeof request.data.free !== "boolean") {
+        throw new ApiError("invalid-argument", "The hint request is invalid.");
+    }
+    const freeRef = db.collection("users").doc(uid).collection("dailyHints").doc(date);
+    const hintWallet = db.collection("users").doc(uid).collection("wallets").doc("hints");
+    await db.runTransaction(async (tx) => {
+        const [freeSnap, walletSnap] = await Promise.all([tx.get(freeRef), tx.get(hintWallet)]);
+        if (isFree) {
+            if (freeSnap.exists)
+                throw new ApiError("resource-exhausted", "Your free Daily hint has already been used.");
+            tx.create(freeRef, { usedAt: FieldValue.serverTimestamp() });
+            return;
+        }
+        const credits = Math.max(0, Number(walletSnap.get("credits") ?? 0));
+        if (credits < 1)
+            throw new ApiError("resource-exhausted", "Watch a rewarded ad to earn a hint credit.");
+        tx.set(hintWallet, { credits: credits - 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    });
+    return { hint: `The word starts with ${answer[0].toUpperCase()}.`, date };
+}
 export async function submitDailyGuess(request) {
     const uid = requireUid(request);
     const submission = normalizeDailyGuessSubmission(request.data ?? {});
