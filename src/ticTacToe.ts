@@ -38,7 +38,7 @@ function publicGame(id: string, data: FirebaseFirestore.DocumentData) {
 
 export async function matchmakeTicTacToe(request: ApiRequest) {
   const uid = uidOf(request);
-  const gameId = gameRef("new").id;
+  const gameId = db.collection("ticTacToeGames").doc().id;
   const ticket = ticketRef(uid);
   const queue = queueRef();
   const profile = profileRef(uid);
