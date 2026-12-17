@@ -10,6 +10,7 @@ const AD_REWARD_CREDITS = 5;
 const AD_HINT_CREDITS = 1;
 const DEFAULT_AD_UNIT = "ca-app-pub-4715061326676029/4247062180";
 const AD_UNIT_ID = process.env.ADMOB_REWARDED_AD_UNIT_ID?.trim() || DEFAULT_AD_UNIT;
+const AD_UNIT_CALLBACK_ID = AD_UNIT_ID.slice(AD_UNIT_ID.lastIndexOf("/") + 1);
 const AD_KEYS_URL = "https://gstatic.com/admob/reward/verifier-keys.json";
 const SESSION_TTL_MS = 48 * 60 * 60 * 1000;
 const SESSION_COOLDOWN_MS = 20 * 1000;
@@ -27,6 +28,10 @@ function uidFor(request: ApiRequest): string {
 function walletRef(uid: string) { return db.collection("users").doc(uid).collection("wallets").doc("endless"); }
 function hintWalletRef(uid: string) { return db.collection("users").doc(uid).collection("wallets").doc("hints"); }
 function userRef(uid: string) { return db.collection("users").doc(uid); }
+function isConfiguredAdUnit(callbackAdUnit: string | undefined): boolean {
+  // The SDK uses the full ca-app-pub ID; AdMob SSV sends only its numeric unit ID.
+  return callbackAdUnit === AD_UNIT_CALLBACK_ID || callbackAdUnit === AD_UNIT_ID;
+}
 function requestRef(uid: string, requestId: string) {
   return db.collection("users").doc(uid).collection("endlessPlayRequests").doc(requestId);
 }
@@ -199,7 +204,7 @@ export async function processAdMobSsv(query: string) {
 
   // The app's five-play reward is fixed by its one-time server session. AdMob's
   // signed item/amount labels can differ from the app reward and must not strand it.
-  if (callback.adUnit !== AD_UNIT_ID) {
+  if (!isConfiguredAdUnit(callback.adUnit)) {
     return { credited: false, duplicate: false, verificationOnly: true };
   }
 
