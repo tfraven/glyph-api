@@ -2,7 +2,7 @@
 
 This repository is the API project. The React website remains on Firebase Hosting and does not proxy or execute API code. Android calls this Vercel API with a Firebase Authentication ID token; the API verifies the token and uses Firebase Admin to perform trusted Firestore mutations. Android Firestore listeners remain for realtime reads.
 
-The Vercel function entry point is `api/index.js`; request routing lives in `src/router.ts`. `vercel.json` rewrites every `/api/:route*` request to this function and passes the original path as `__glyph_route`, so nested routes do not depend on Vercel dynamic-function filename matching. The handler restores that path before dispatch. Keep the router module named `router.ts` because Vercel may interpret a `server.ts` file as a separate application server entry point. Vercel deploys the `/api` function directly and skips a static-site build; the compiled `dist/` files are checked in, so run `npm run build` and commit those outputs when changing API source files.
+The Vercel function entry point is `api/index.js`; request routing lives in `src/router.ts`. `vercel.json` rewrites every `/api/:route*` request to this function and passes the original path as `__glyph_route`, so nested routes do not depend on Vercel dynamic-function filename matching. The handler restores that path before dispatch. Keep the router module named `router.ts` because Vercel may interpret a `server.ts` file as a separate application server entry point. The Vercel build runs `npm run build` to compile `src/` into the checked-in `dist/` bundle. `public/` satisfies the static output directory requirement and only serves a small API status page; API requests continue through the function rewrite.
 
 ## Deploy
 
@@ -25,6 +25,7 @@ The Android API base is `https://glyph-api-six.vercel.app/api`. To override it f
 
 - `FIREBASE_PROJECT_ID=glyph-48c66`
 - `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`: service account email and private key for Firebase Admin (Firestore and Firebase Auth permissions).
+- `ADMOB_REWARDED_AD_UNIT_ID` (optional): the full production rewarded ad unit ID. It defaults to `ca-app-pub-4715061326676029/4247062180`; server verification accepts AdMob's numeric unit ID from the SSV callback.
 - `CRON_SECRET`: long random secret for the optional scheduled reconciliation endpoint.
 - `PLAY_RTDN_OIDC_AUDIENCE` and `PLAY_RTDN_SERVICE_ACCOUNT`: Google OIDC audience and service-account email configured on the Play RTDN Pub/Sub push subscription.
 - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`: service account authorized for the Google Play Developer API and granted access to this app in Play Console. If omitted, it falls back to `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` if that account has also been granted the Play permissions.
@@ -32,6 +33,10 @@ The Android API base is `https://glyph-api-six.vercel.app/api`. To override it f
 If Vercel logs report “Could not load the default credentials”, add `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` under Project Settings → Environment Variables as Secrets for Production (and Preview if used), then redeploy; Vercel applies environment changes to new deployments. Never paste the key into chat or commit it.
 
 Add secrets in Vercel Project Settings → Environment Variables. Never commit service-account JSON or `.env` files.
+
+## AdMob rewarded ad verification
+
+In AdMob, enable server-side verification for the production rewarded ad unit and set its callback URL to `https://glyph-api-six.vercel.app/api/ads/admob-ssv`. Enable it for mediation networks too if those networks serve this unit. Endless plays and hint credits use the same rewarded unit; the API associates the signed callback with the one-time reward session created by the app. AdMob sends the numeric ad unit ID in `ad_unit`, even though Android configures the full `ca-app-pub-.../...` ID. Do not manually add `user_id` or `custom_data` to the callback URL; the app supplies both through the SDK for each reward session.
 
 The Android app calls a scoped reconciliation endpoint while players are active and again when they return. This avoids requiring a paid, per-minute Vercel Cron plan. If you later enable Vercel Pro, you can schedule `POST /api/internal/reconcile` every minute and set `CRON_SECRET` to settle matches even while every player is offline.
 
