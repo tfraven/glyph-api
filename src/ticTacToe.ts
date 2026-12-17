@@ -5,6 +5,8 @@ import { ApiError, type ApiRequest } from "./errors.js";
 const db = getFirestore();
 type Player = "X" | "O";
 type Board = Array<"" | Player>;
+const HEARTBEAT_REFRESH_MS = 15_000;
+const PLAYER_DISCONNECT_TIMEOUT_MS = 60_000;
 
 function uidOf(request: ApiRequest): string {
   const uid = request.auth?.uid;
@@ -28,6 +30,7 @@ function publicGame(id: string, data: FirebaseFirestore.DocumentData) {
     board: Array.isArray(data.board) ? data.board : Array(9).fill(""),
     turnUid: String(data.turnUid ?? ""),
     winnerUid: typeof data.winnerUid === "string" ? data.winnerUid : null,
+    forfeitedUid: typeof data.forfeitedUid === "string" ? data.forfeitedUid : null,
     draw: data.draw === true,
     updatedAtMillis: Number(data.updatedAtMillis ?? 0),
   };
@@ -87,7 +90,10 @@ export async function matchmakeTicTacToe(request: ApiRequest) {
       board: Array(9).fill(""),
       turnUid: waitingUid,
       winnerUid: null,
+      forfeitedUid: null,
       draw: false,
+      xLastSeenAtMillis: now,
+      oLastSeenAtMillis: now,
       createdAtMillis: now,
       updatedAtMillis: now,
       createdAt: FieldValue.serverTimestamp(),
@@ -97,7 +103,8 @@ export async function matchmakeTicTacToe(request: ApiRequest) {
     tx.set(opponentTicket, { status: "MATCHED", gameId, updatedAt: FieldValue.serverTimestamp() });
     result = {
       status: "PLAYING", gameId, xUid: waitingUid, oUid: uid, xName: firstName, oName: secondName,
-      board: Array(9).fill(""), turnUid: waitingUid, winnerUid: null, draw: false, updatedAtMillis: now,
+      board: Array(9).fill(""), turnUid: waitingUid, winnerUid: null, forfeitedUid: null, draw: false,
+      updatedAtMillis: now,
     };
   });
   return result;
@@ -113,13 +120,45 @@ export async function ticTacToeStatus(request: ApiRequest) {
     if (queue.get("waitingUid") !== uid) status = "IDLE";
   }
   if (typeof gameId !== "string") return { status, gameId: null };
-  const game = await gameRef(gameId).get();
+  const ref = gameRef(gameId);
+  await db.runTransaction(async (tx) => {
+    const game = await tx.get(ref);
+    if (!game.exists || game.get("status") !== "PLAYING") return;
+    const data = game.data()!;
+    if (data.xUid !== uid && data.oUid !== uid) {
+      throw new ApiError("permission-denied", "You are not in this match.");
+    }
+    const isX = data.xUid === uid;
+    const selfField = isX ? "xLastSeenAtMillis" : "oLastSeenAtMillis";
+    const opponentField = isX ? "oLastSeenAtMillis" : "xLastSeenAtMillis";
+    const opponentUid = String(isX ? data.oUid : data.xUid);
+    const now = Date.now();
+    const selfLastSeen = Number(data[selfField] ?? data.createdAtMillis ?? now);
+    const opponentLastSeen = Number(data[opponentField] ?? data.createdAtMillis ?? now);
+    const updates: Record<string, unknown> = {};
+    if (now - selfLastSeen >= HEARTBEAT_REFRESH_MS) updates[selfField] = now;
+    if (now - opponentLastSeen >= PLAYER_DISCONNECT_TIMEOUT_MS) {
+      Object.assign(updates, {
+        status: "COMPLETE",
+        winnerUid: uid,
+        forfeitedUid: opponentUid,
+        draw: false,
+        updatedAtMillis: now,
+        completedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(ticketRef(uid), { status: "COMPLETE", gameId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      tx.set(ticketRef(opponentUid), { status: "COMPLETE", gameId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    }
+    if (Object.keys(updates).length > 0) tx.update(ref, updates);
+  });
+  const game = await ref.get();
   if (!game.exists) return { status: "IDLE", gameId: null };
   return { ...publicGame(gameId, game.data()!) };
 }
 
 export async function cancelTicTacToe(request: ApiRequest) {
   const uid = uidOf(request);
+  let forfeitedMatchId: string | null = null;
   await db.runTransaction(async (tx) => {
     const ticket = ticketRef(uid);
     const queue = queueRef();
@@ -129,15 +168,23 @@ export async function cancelTicTacToe(request: ApiRequest) {
       const game = gameRef(gameId);
       const gameSnap = await tx.get(game);
       if (gameSnap.exists && gameSnap.get("status") === "PLAYING") {
+        forfeitedMatchId = gameId;
         const opponent = gameSnap.get("xUid") === uid ? gameSnap.get("oUid") : gameSnap.get("xUid");
         const now = Date.now();
-        tx.update(game, { status: "COMPLETE", winnerUid: opponent, draw: false, updatedAtMillis: now, completedAt: FieldValue.serverTimestamp() });
+        tx.update(game, {
+          status: "COMPLETE", winnerUid: opponent, forfeitedUid: uid, draw: false,
+          updatedAtMillis: now, completedAt: FieldValue.serverTimestamp(),
+        });
         if (typeof opponent === "string") tx.set(ticketRef(opponent), { status: "COMPLETE", gameId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       }
     }
     if (queueSnap.get("waitingUid") === uid) tx.delete(queue);
     tx.set(ticket, { status: "IDLE", gameId: null, updatedAt: FieldValue.serverTimestamp() });
   });
+  if (typeof forfeitedMatchId === "string") {
+    const forfeitedGame = await gameRef(forfeitedMatchId).get();
+    if (forfeitedGame.exists) return { ...publicGame(forfeitedMatchId, forfeitedGame.data()!) };
+  }
   return { status: "IDLE", gameId: null };
 }
 
@@ -178,6 +225,7 @@ export async function submitTicTacToeMove(request: ApiRequest) {
       turnUid: status === "PLAYING" ? (symbol === "X" ? data.oUid : data.xUid) : null,
       winnerUid,
       draw,
+      ...(data.xUid === uid ? { xLastSeenAtMillis: now } : { oLastSeenAtMillis: now }),
       updatedAtMillis: now,
       ...(status === "COMPLETE" ? { completedAt: FieldValue.serverTimestamp() } : {}),
     });
@@ -186,7 +234,8 @@ export async function submitTicTacToeMove(request: ApiRequest) {
       tx.set(ticketRef(String(data.oUid)), { status: "COMPLETE", gameId, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     }
     result = { status, gameId, xUid: data.xUid, oUid: data.oUid, xName: data.xName, oName: data.oName, board,
-      turnUid: status === "PLAYING" ? (symbol === "X" ? data.oUid : data.xUid) : null, winnerUid, draw, updatedAtMillis: now };
+      turnUid: status === "PLAYING" ? (symbol === "X" ? data.oUid : data.xUid) : null,
+      winnerUid, forfeitedUid: null, draw, updatedAtMillis: now };
   });
   return result;
 }
