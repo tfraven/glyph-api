@@ -7,6 +7,7 @@ import { parseAdMobSsvQuery, verifyAdMobSsvSignature } from "./admob.js";
 const db = getFirestore();
 const STARTING_ENDLESS_CREDITS = 5;
 const AD_REWARD_CREDITS = 5;
+const AD_HINT_CREDITS = 1;
 const DEFAULT_AD_UNIT = "ca-app-pub-4715061326676029/4247062180";
 const AD_UNIT_ID = process.env.ADMOB_REWARDED_AD_UNIT_ID?.trim() || DEFAULT_AD_UNIT;
 const AD_KEYS_URL = "https://gstatic.com/admob/reward/verifier-keys.json";
@@ -24,6 +25,7 @@ function uidFor(request: ApiRequest): string {
 }
 
 function walletRef(uid: string) { return db.collection("users").doc(uid).collection("wallets").doc("endless"); }
+function hintWalletRef(uid: string) { return db.collection("users").doc(uid).collection("wallets").doc("hints"); }
 function userRef(uid: string) { return db.collection("users").doc(uid); }
 function requestRef(uid: string, requestId: string) {
   return db.collection("users").doc(uid).collection("endlessPlayRequests").doc(requestId);
@@ -96,6 +98,10 @@ export async function consumeEndlessPlay(request: ApiRequest) {
 
 export async function createRewardedAdSession(request: ApiRequest) {
   const uid = uidFor(request);
+  const rewardType = request.data.rewardType === undefined ? "ENDLESS" : request.data.rewardType;
+  if (rewardType !== "ENDLESS" && rewardType !== "HINT") {
+    throw new ApiError("invalid-argument", "Choose a valid reward type.");
+  }
   const token = randomBytes(32).toString("base64url");
   const session = db.collection("adRewardSessions").doc(token);
   const rateLimit = db.collection("users").doc(uid).collection("adRewardState").doc("rateLimit");
@@ -108,6 +114,7 @@ export async function createRewardedAdSession(request: ApiRequest) {
     }
     tx.set(session, {
       uid,
+      rewardType,
       status: "PENDING",
       expiresAtMillis,
       expiresAt: Timestamp.fromMillis(expiresAtMillis),
@@ -116,6 +123,34 @@ export async function createRewardedAdSession(request: ApiRequest) {
     tx.set(rateLimit, { createdAtMillis: now });
   });
   return { customData: token, expiresAtMillis };
+}
+
+export async function getHintWallet(request: ApiRequest) {
+  const uid = uidFor(request);
+  const wallet = await hintWalletRef(uid).get();
+  return { credits: Math.max(0, Number(wallet.get("credits") ?? 0)) };
+}
+
+export async function consumeHintCredit(request: ApiRequest) {
+  const uid = uidFor(request);
+  const requestId = request.data.requestId;
+  if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) {
+    throw new ApiError("invalid-argument", "The hint request is invalid.");
+  }
+  const wallet = hintWalletRef(uid);
+  const spend = db.collection("users").doc(uid).collection("hintRequests").doc(requestId);
+  let credits = 0;
+  let duplicate = false;
+  await db.runTransaction(async (tx) => {
+    const [walletSnap, spendSnap] = await Promise.all([tx.get(wallet), tx.get(spend)]);
+    credits = Math.max(0, Number(walletSnap.get("credits") ?? 0));
+    if (spendSnap.exists) { duplicate = true; return; }
+    if (credits < 1) throw new ApiError("resource-exhausted", "Watch a rewarded ad to earn a hint credit.");
+    credits -= 1;
+    tx.set(wallet, { credits, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.create(spend, { createdAt: FieldValue.serverTimestamp() });
+  });
+  return { credits, duplicate };
 }
 
 async function admobKeys(): Promise<Map<string, string>> {
@@ -170,6 +205,7 @@ export async function processAdMobSsv(query: string) {
 
   const session = db.collection("adRewardSessions").doc(customData!);
   const wallet = walletRef(userId!);
+  const hintWallet = hintWalletRef(userId!);
   // Preserve legacy hexadecimal document IDs; hash other opaque IDs so an ID
   // containing Firestore's path separator cannot break transaction writes.
   const transactionDocId = /^[A-Fa-f0-9]{16,128}$/.test(transactionId!)
@@ -179,8 +215,8 @@ export async function processAdMobSsv(query: string) {
     .doc(transactionDocId);
   let duplicate = false;
   await db.runTransaction(async (tx) => {
-    const [sessionSnapshot, transactionSnapshot, walletSnapshot] = await Promise.all([
-      tx.get(session), tx.get(transaction), tx.get(wallet),
+    const [sessionSnapshot, transactionSnapshot, walletSnapshot, hintWalletSnapshot] = await Promise.all([
+      tx.get(session), tx.get(transaction), tx.get(wallet), tx.get(hintWallet),
     ]);
     if (transactionSnapshot.exists) {
       duplicate = true;
@@ -191,19 +227,30 @@ export async function processAdMobSsv(query: string) {
         Number(sessionSnapshot.get("expiresAtMillis") ?? 0) < Date.now()) {
       throw new ApiError("failed-precondition", "The AdMob reward session is invalid or expired.");
     }
-    const balance = Math.max(0, Number(walletSnapshot.get("balance") ?? STARTING_ENDLESS_CREDITS));
-    tx.set(wallet, {
-      balance: balance + AD_REWARD_CREDITS,
-      rewardedAds: Math.max(0, Number(walletSnapshot.get("rewardedAds") ?? 0)) + 1,
-      updatedAt: FieldValue.serverTimestamp(),
-      ...(walletSnapshot.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
-    }, { merge: true });
+    const rewardType = sessionSnapshot.get("rewardType") === "HINT" ? "HINT" : "ENDLESS";
+    const credits = rewardType === "HINT" ? AD_HINT_CREDITS : AD_REWARD_CREDITS;
+    if (rewardType === "HINT") {
+      tx.set(hintWallet, {
+        credits: Math.max(0, Number(hintWalletSnapshot.get("credits") ?? 0)) + AD_HINT_CREDITS,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(hintWalletSnapshot.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      }, { merge: true });
+    } else {
+      const balance = Math.max(0, Number(walletSnapshot.get("balance") ?? STARTING_ENDLESS_CREDITS));
+      tx.set(wallet, {
+        balance: balance + AD_REWARD_CREDITS,
+        rewardedAds: Math.max(0, Number(walletSnapshot.get("rewardedAds") ?? 0)) + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(walletSnapshot.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+      }, { merge: true });
+    }
     tx.update(session, { status: "REWARDED", transactionId: callback.transactionId, rewardedAt: FieldValue.serverTimestamp() });
     tx.create(transaction, {
       uid: userId,
       sessionToken: customData,
       transactionId,
-      credits: AD_REWARD_CREDITS,
+      rewardType,
+      credits,
       createdAt: FieldValue.serverTimestamp(),
     });
   });

@@ -6,8 +6,10 @@ import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode, type ApiRequest } from "./errors.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
-import { getDailyGameState, submitDailyGuess } from "./daily.js";
-import { consumeEndlessPlay, createRewardedAdSession, getEndlessWallet, processAdMobSsv } from "./wallet.js";
+import { getDailyGameState, getDailyHint, submitDailyGuess } from "./daily.js";
+import { consumeEndlessPlay, consumeHintCredit, createRewardedAdSession, getEndlessWallet, getHintWallet, processAdMobSsv } from "./wallet.js";
+import { cancelTicTacToe, matchmakeTicTacToe, submitTicTacToeMove, ticTacToeStatus } from "./ticTacToe.js";
+import { getGameLeaderboard, recordGameActivity, recordGameResult } from "./gameLeaderboards.js";
 import {
   advanceMatchRound,
   blockPlayer,
@@ -246,12 +248,27 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   if (version >= 3 && method === "GET" && path === "/api/endless/wallet") return respond(res, 200, await getEndlessWallet(request));
   if (version >= 3 && method === "POST" && path === "/api/endless/consume") return respond(res, 200, await consumeEndlessPlay(request));
   if (version >= 3 && method === "POST" && path === "/api/ads/rewarded/session") return respond(res, 200, await createRewardedAdSession(request));
+  if (version >= 3 && method === "GET" && path === "/api/hints/wallet") return respond(res, 200, await getHintWallet(request));
+  if (version >= 3 && method === "POST" && path === "/api/hints/consume") return respond(res, 200, await consumeHintCredit(request));
+
+  if (method === "POST" && path === "/api/tic-tac-toe/matchmake") return respond(res, 200, await matchmakeTicTacToe(request));
+  if (method === "GET" && path === "/api/tic-tac-toe/status") return respond(res, 200, await ticTacToeStatus(request));
+  if (method === "POST" && path === "/api/tic-tac-toe/cancel") return respond(res, 200, await cancelTicTacToe(request));
+  if (method === "POST" && path === "/api/tic-tac-toe/move") return respond(res, 200, await submitTicTacToeMove(request));
 
   if (method === "POST" && path === "/api/social/username") return respond(res, 200, await changeGlyphUsername(request));
   if (method === "GET" && path === "/api/daily/state") return respond(res, 200, await getDailyGameState(request));
+  if (method === "POST" && path === "/api/daily/hint") return respond(res, 200, await getDailyHint(request));
   if (method === "POST" && path === "/api/daily/guess") return respond(res, 200, await submitDailyGuess(request));
   if (method === "POST" && path === "/api/social/profile/photo") return respond(res, 200, await syncPublicProfilePhoto(request));
+  if (method === "POST" && path === "/api/leaderboards/activity") return respond(res, 200, await recordGameActivity(request));
+  if (method === "POST" && path === "/api/leaderboards/game-result") return respond(res, 200, await recordGameResult(request));
   if (method === "POST" && path === "/api/leaderboards/sync") return respond(res, 200, await syncLeaderboardStats(request));
+  let gameLeaderboard = /^\/api\/leaderboards\/games\/([^/]+)$/.exec(path);
+  if (method === "GET" && gameLeaderboard) {
+    const gameId = decodeParam(gameLeaderboard[1]!);
+    return respond(res, 200, await getGameLeaderboard(apiRequest(uid, { gameId })));
+  }
   if (method === "GET" && path.startsWith("/api/leaderboards/")) {
     const category = decodeParam(path.slice("/api/leaderboards/".length));
     return respond(res, 200, await getGlyphLeaderboard(apiRequest(uid, { category })));
