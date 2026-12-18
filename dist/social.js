@@ -372,6 +372,30 @@ export async function blockPlayer(request) {
     await batch.commit();
     return { blocked: true };
 }
+export async function getBlockedPlayers(request) {
+    const uid = requireUid(request);
+    const blocked = await blocksRef(uid).get();
+    const blockedUids = blocked.docs.map((document) => document.id).filter((blockedUid) => blockedUid !== uid);
+    const profiles = blockedUids.length > 0
+        ? await db.getAll(...blockedUids.map((blockedUid) => publicRef(blockedUid)))
+        : [];
+    return {
+        players: blockedUids.map((blockedUid, index) => ({
+            uid: blockedUid,
+            username: typeof profiles[index]?.get("username") === "string"
+                ? profiles[index].get("username")
+                : "Glyph player",
+        })),
+    };
+}
+export async function unblockPlayer(request) {
+    const uid = requireUid(request);
+    const targetUid = idField(request.data, "targetUid");
+    if (targetUid === uid)
+        throw new HttpsError("invalid-argument", "Invalid blocked player.");
+    await blocksRef(uid).doc(targetUid).delete();
+    return { unblocked: true };
+}
 export async function setGlyphPresence(request) {
     const uid = requireUid(request);
     const state = request.data?.state;

@@ -9,7 +9,7 @@ import { getDailyGameState, getDailyHint, submitDailyGuess } from "./daily.js";
 import { consumeEndlessPlay, consumeHintCredit, createRewardedAdSession, getEndlessWallet, getHintWallet, processAdMobSsv } from "./wallet.js";
 import { cancelTicTacToe, matchmakeTicTacToe, submitTicTacToeMove, ticTacToeStatus } from "./ticTacToe.js";
 import { getGameLeaderboard, recordGameActivity, recordGameResult } from "./gameLeaderboards.js";
-import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
+import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getBlockedPlayers, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, unblockPlayer, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
 function respond(res, status, payload) {
@@ -262,6 +262,8 @@ async function dispatch(req, res) {
     }
     if (method === "POST" && path === "/api/social/friend-requests")
         return respond(res, 200, await sendFriendRequest(request));
+    if (method === "GET" && path === "/api/social/blocks")
+        return respond(res, 200, await getBlockedPlayers(request));
     if (method === "POST" && path === "/api/matches/reconcile")
         return respond(res, 200, await reconcilePlayerMatches(request));
     if (method === "POST" && path === "/api/matches/lobbies")
@@ -289,6 +291,9 @@ async function dispatch(req, res) {
     match = /^\/api\/social\/blocks\/([^/]+)$/.exec(path);
     if (method === "PUT" && match) {
         return respond(res, 200, await blockPlayer(apiRequest(uid, body, { targetUid: decodeParam(match[1]) })));
+    }
+    if (method === "DELETE" && match) {
+        return respond(res, 200, await unblockPlayer(apiRequest(uid, body, { targetUid: decodeParam(match[1]) })));
     }
     match = /^\/api\/matches\/duel-challenges\/([^/]+)\/response$/.exec(path);
     if ((method === "POST" || method === "PATCH") && match) {
