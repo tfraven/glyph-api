@@ -4,6 +4,7 @@ import { getAuth } from "firebase-admin/auth";
 import { firebaseAdminCredentialsConfigured, firebaseAdminCredentialsError } from "./firebase.js";
 import { OAuth2Client } from "google-auth-library";
 import { ApiError, statusForCode, type ApiRequest } from "./errors.js";
+import { activateDeviceSession, requireActiveDeviceSession } from "./deviceSessions.js";
 import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./billing.js";
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import { getDailyGameState, getDailyHint, submitDailyGuess } from "./daily.js";
@@ -161,14 +162,17 @@ export function parseApiVersionHeader(header: string | string[] | undefined): 1 
   throw new ApiError("invalid-argument", "Unsupported Glyph API version. Supported versions are 1, 2, and 3.");
 }
 
-async function requireFirebaseUid(req: IncomingMessage): Promise<string> {
+async function requireFirebaseUid(req: IncomingMessage, allowSessionActivation = false): Promise<string> {
   const token = bearer(req);
   if (!token) throw new ApiError("unauthenticated", "Sign in to use Glyph services.");
+  let decoded: Awaited<ReturnType<typeof firebaseAuth.verifyIdToken>>;
   try {
-    return (await firebaseAuth.verifyIdToken(token)).uid;
+    decoded = await firebaseAuth.verifyIdToken(token);
   } catch {
     throw new ApiError("unauthenticated", "Your session expired. Sign in again.");
   }
+  if (!allowSessionActivation) await requireActiveDeviceSession(decoded.uid, decoded.glyphDeviceSessionId);
+  return decoded.uid;
 }
 
 async function verifyServiceToken(req: IncomingMessage, audienceEnv: string, emailEnv: string): Promise<void> {
@@ -241,6 +245,12 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
     await verifyServiceToken(req, "PLAY_RTDN_OIDC_AUDIENCE", "PLAY_RTDN_SERVICE_ACCOUNT");
     const body = await readJson(req);
     return respond(res, 200, await processPlaySubscriptionNotification(body));
+  }
+
+  if (method === "POST" && path === "/api/auth/device-session") {
+    const uid = await requireFirebaseUid(req, true);
+    const body = await readJson(req);
+    return respond(res, 200, await activateDeviceSession(uid, body.deviceSessionId));
   }
 
   const uid = await requireFirebaseUid(req);
