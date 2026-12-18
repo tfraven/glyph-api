@@ -17,6 +17,7 @@ import {
   changeGlyphUsername,
   createCustomLobby,
   expireMatchRound,
+  getBlockedPlayers,
   getQuickMatchStatus,
   joinCustomMatch,
   leaveCustomMatch,
@@ -29,6 +30,7 @@ import {
   sendFriendRequest,
   setGlyphPresence,
   syncPublicProfilePhoto,
+  unblockPlayer,
   setMatchReady,
   startCustomMatch,
   startQuickMatch,
@@ -274,6 +276,7 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
     return respond(res, 200, await getGlyphLeaderboard(apiRequest(uid, { category })));
   }
   if (method === "POST" && path === "/api/social/friend-requests") return respond(res, 200, await sendFriendRequest(request));
+  if (method === "GET" && path === "/api/social/blocks") return respond(res, 200, await getBlockedPlayers(request));
   if (method === "POST" && path === "/api/matches/reconcile") return respond(res, 200, await reconcilePlayerMatches(request));
   if (method === "POST" && path === "/api/matches/lobbies") return respond(res, 200, await createCustomLobby(request));
   if (method === "POST" && path === "/api/matches/duel-challenges") return respond(res, 200, await sendDuelChallenge(request));
@@ -294,6 +297,9 @@ async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void
   match = /^\/api\/social\/blocks\/([^/]+)$/.exec(path);
   if (method === "PUT" && match) {
     return respond(res, 200, await blockPlayer(apiRequest(uid, body, { targetUid: decodeParam(match[1]!) })));
+  }
+  if (method === "DELETE" && match) {
+    return respond(res, 200, await unblockPlayer(apiRequest(uid, body, { targetUid: decodeParam(match[1]!) })));
   }
   match = /^\/api\/matches\/duel-challenges\/([^/]+)\/response$/.exec(path);
   if ((method === "POST" || method === "PATCH") && match) {
