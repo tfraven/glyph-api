@@ -38,6 +38,15 @@ function publicGame(id: string, data: FirebaseFirestore.DocumentData) {
 
 export async function matchmakeTicTacToe(request: ApiRequest) {
   const uid = uidOf(request);
+  if (request.data.resumeGameId != null) {
+    const id = request.data.resumeGameId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{10,64}$/.test(id)) throw new ApiError("invalid-argument", "Invalid match ID.");
+    const [game, ticket] = await Promise.all([gameRef(id).get(), ticketRef(uid).get()]);
+    if (!game.exists || (game.get("xUid") !== uid && game.get("oUid") !== uid) || ticket.get("gameId") !== id) {
+      throw new ApiError("permission-denied", "This match is no longer available to you.");
+    }
+    return publicGame(id, game.data()!);
+  }
   const gameId = db.collection("ticTacToeGames").doc().id;
   const ticket = ticketRef(uid);
   const queue = queueRef();

@@ -102,6 +102,13 @@ export function newBoardData(kind: Kind, players: string[], names: string[], now
 
 export async function matchmakeBoardGame(req: ApiRequest) {
   const uid = uidOf(req), kind = kindOf(req);
+  if (req.data.resumeGameId != null) {
+    const id = validId(req.data.resumeGameId);
+    const [game, ticket] = await Promise.all([gameRef(id).get(), ticketRef(kind, uid).get()]);
+    if (!game.exists || game.get("kind") !== kind || !(game.get("participantUids") as string[]).includes(uid) ||
+      ticket.get("gameId") !== id) throw new ApiError("permission-denied", "This match is no longer available to you.");
+    return publicGame(id, game.data()!);
+  }
   const count = kind === "ludo" ? Number(req.data.playerCount ?? 2) : 2;
   if (!Number.isInteger(count) || count < 2 || count > 4) throw new ApiError("invalid-argument", "Choose 2 to 4 Ludo players.");
   if (count > 2) return matchmakeLudoGroup(uid, count);
