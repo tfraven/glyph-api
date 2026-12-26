@@ -134,7 +134,8 @@ export async function matchmakeBoardGame(req) {
         const [otherTicket, otherProfile] = await Promise.all([
             tx.get(ticketRef(kind, waiting)), tx.get(db.collection("publicProfiles").doc(waiting))
         ]);
-        if (!otherProfile.exists || otherTicket.get("status") !== "WAITING") {
+        if (!otherProfile.exists || otherTicket.get("status") !== "WAITING" ||
+            (otherTicket.get("queueKey") != null && otherTicket.get("queueKey") !== kind)) {
             tx.set(queue, { uid, at: now });
             tx.set(ticket, { uid, kind, status: "WAITING", gameId: null });
             return { status: "WAITING", gameId: null, serverNow: now };
