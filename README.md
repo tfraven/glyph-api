@@ -90,3 +90,9 @@ Lobby joins are idempotent and use match membership as the source of truth, so a
 
 
 
+
+## Online board games
+
+The Android client uses `POST /api/board-games/matchmake`, `POST /api/board-games/action`, and `POST /api/board-games/cancel` for Ludo and Pong. Firestore snapshots deliver match updates and participant paddle positions. Deploy the matching Firestore rules with the API.
+
+New Word Guess online matches are disabled. Daily and Endless remain available.

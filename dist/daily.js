@@ -11,8 +11,21 @@ import { guessWasAlreadyUsed, dailyRequestWasAlreadyApplied } from "./matchTrans
 import { addVerifiedDailyResult } from "./leaderboardProjection.js";
 const db = getFirestore();
 const moduleDirectory = dirname(fileURLToPath(import.meta.url));
-const answerWords = readWords("glyph-answers.bin");
+const answerWords = readEligibleAnswers();
+function readEligibleAnswers() {
+    const projectAsset = join(process.cwd(), "assets", "glyph-eligible-answers.txt");
+    const moduleAsset = join(moduleDirectory, "assets", "glyph-eligible-answers.txt");
+    return new Set(readFileSync(existsSync(projectAsset) ? projectAsset : moduleAsset, "utf8")
+        .split(/\r?\n/).map(word => word.trim()).filter(word => /^[a-z]{5}$/.test(word)));
+}
 const acceptedWords = readWords("glyph-guesses.bin");
+const eligibleGuesses = readEligibleGuesses();
+function readEligibleGuesses() {
+    const projectAsset = join(process.cwd(), "assets", "glyph-eligible-guesses.txt");
+    const moduleAsset = join(moduleDirectory, "assets", "glyph-eligible-guesses.txt");
+    return new Set(readFileSync(existsSync(projectAsset) ? projectAsset : moduleAsset, "utf8")
+        .split(/\r?\n/).map(word => word.trim()).filter(word => /^[a-z]{5}$/.test(word)));
+}
 answerWords.forEach((word) => acceptedWords.add(word));
 const dailyAnswerCache = new Map();
 const RECENT_PUZZLE_LOOKBACK_DAYS = 14;
@@ -194,6 +207,9 @@ export async function submitDailyGuess(request) {
         throw new ApiError("failed-precondition", "A new Daily puzzle is available. Refresh and try again.");
     }
     const answer = await ensureDailyPuzzle(date);
+    if (!eligibleGuesses.has(normalizedGuess) && normalizedGuess !== answer) {
+        throw new ApiError("invalid-argument", "Use a base word without plurals or verb inflections.");
+    }
     const puzzleDocument = puzzleRef(date);
     const progressDocument = progressRef(uid, date);
     const completedGame = historyRef(uid, date);

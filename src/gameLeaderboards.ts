@@ -3,7 +3,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { ApiError, type ApiRequest } from "./errors.js";
 
 const db = getFirestore();
-const GAME_IDS = new Set(["word_guess", "letter_boxed", "spelling_bee", "crossword", "chordline", "tic_tac_toe"]);
+const GAME_IDS = new Set(["word_guess", "letter_boxed", "spelling_bee", "crossword", "chordline", "tic_tac_toe", "ludo", "pong"]);
 type Data = Record<string, any>;
 
 function uidOf(request: ApiRequest): string {
@@ -83,12 +83,14 @@ export async function recordGameResult(request: ApiRequest) {
   const leaderboardRef = db.collection("gameLeaderboards").doc(gameId).collection("players").doc(uid);
   const globalActivityRef = db.collection("gameActivity").doc(uid);
   const tttMatchRef = gameId === "tic_tac_toe" ? db.collection("ticTacToeGames").doc(resultId) : null;
+  const boardMatchRef = gameId === "ludo" || gameId === "pong" ? db.collection("boardGames").doc(resultId) : null;
   let response: Data = { recorded: false, duplicate: false };
 
   await db.runTransaction(async (tx) => {
-    const [resultSnap, statsSnap, profileSnap, activitySnap, tttMatchSnap] = await Promise.all([
+    const [resultSnap, statsSnap, profileSnap, activitySnap, tttMatchSnap, boardMatchSnap] = await Promise.all([
       tx.get(resultRef), tx.get(statsRef), tx.get(profileRef), tx.get(globalActivityRef),
       tttMatchRef ? tx.get(tttMatchRef) : Promise.resolve(null),
+      boardMatchRef ? tx.get(boardMatchRef) : Promise.resolve(null),
     ]);
     if (resultSnap.exists) { response = { recorded: false, duplicate: true }; return; }
     if (gameId === "tic_tac_toe") {
@@ -98,6 +100,14 @@ export async function recordGameResult(request: ApiRequest) {
       }
       const matchDraw = tttMatchSnap.get("draw") === true;
       if ((tttMatchSnap.get("winnerUid") === uid) !== won || matchDraw !== drawn) {
+        throw new ApiError("permission-denied", "The match result does not match the server record.");
+      }
+    }
+    if (gameId === "ludo" || gameId === "pong") {
+      const players = boardMatchSnap?.get("participantUids");
+      if (!boardMatchSnap?.exists || boardMatchSnap.get("status") !== "COMPLETE" ||
+          boardMatchSnap.get("kind") !== gameId || !Array.isArray(players) || !players.includes(uid) ||
+          (boardMatchSnap.get("winnerUid") === uid) !== won || drawn || score !== (won ? 1 : 0)) {
         throw new ApiError("permission-denied", "The match result does not match the server record.");
       }
     }

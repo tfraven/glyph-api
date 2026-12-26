@@ -8,9 +8,11 @@ import { processPlaySubscriptionNotification, verifyGlyphSubscription } from "./
 import { getGlyphLeaderboard, syncLeaderboardStats } from "./leaderboards.js";
 import { getDailyGameState, getDailyHint, submitDailyGuess } from "./daily.js";
 import { consumeEndlessPlay, consumeHintCredit, createRewardedAdSession, getEndlessWallet, getHintWallet, processAdMobSsv } from "./wallet.js";
+import { actBoardGame, cancelBoardGame, matchmakeBoardGame } from "./boardGames.js";
+import { closeGameInvite, createGameInvite, respondGameInvite, startGameInvite } from "./gameInvites.js";
 import { cancelTicTacToe, matchmakeTicTacToe, submitTicTacToeMove, ticTacToeStatus } from "./ticTacToe.js";
 import { getGameLeaderboard, recordGameActivity, recordGameResult } from "./gameLeaderboards.js";
-import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, createCustomLobby, expireMatchRound, getBlockedPlayers, getQuickMatchStatus, joinCustomMatch, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondDuelChallenge, respondFriendRequest, sendDuelChallenge, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, unblockPlayer, setMatchReady, startCustomMatch, startQuickMatch, submitMatchGuess, } from "./social.js";
+import { advanceMatchRound, blockPlayer, cancelQuickMatch, changeGlyphUsername, expireMatchRound, getBlockedPlayers, getQuickMatchStatus, leaveCustomMatch, reconcileCustomMatches, reconcilePlayerMatches, removeFriend, respondFriendRequest, sendFriendRequest, setGlyphPresence, syncPublicProfilePhoto, unblockPlayer, setMatchReady, submitMatchGuess, } from "./social.js";
 const firebaseAuth = getAuth();
 const oidcClient = new OAuth2Client();
 function respond(res, status, payload) {
@@ -237,6 +239,20 @@ async function dispatch(req, res) {
         return respond(res, 200, await getHintWallet(request));
     if (version >= 3 && method === "POST" && path === "/api/hints/consume")
         return respond(res, 200, await consumeHintCredit(request));
+    if (method === "POST" && path === "/api/board-games/matchmake")
+        return respond(res, 200, await matchmakeBoardGame(request));
+    if (method === "POST" && path === "/api/board-games/cancel")
+        return respond(res, 200, await cancelBoardGame(request));
+    if (method === "POST" && path === "/api/board-games/action")
+        return respond(res, 200, await actBoardGame(request));
+    if (method === "POST" && path === "/api/game-invites/create")
+        return respond(res, 200, await createGameInvite(request));
+    if (method === "POST" && path === "/api/game-invites/respond")
+        return respond(res, 200, await respondGameInvite(request));
+    if (method === "POST" && path === "/api/game-invites/start")
+        return respond(res, 200, await startGameInvite(request));
+    if (method === "POST" && path === "/api/game-invites/close")
+        return respond(res, 200, await closeGameInvite(request));
     if (method === "POST" && path === "/api/tic-tac-toe/matchmake")
         return respond(res, 200, await matchmakeTicTacToe(request));
     if (method === "GET" && path === "/api/tic-tac-toe/status")
@@ -277,11 +293,11 @@ async function dispatch(req, res) {
     if (method === "POST" && path === "/api/matches/reconcile")
         return respond(res, 200, await reconcilePlayerMatches(request));
     if (method === "POST" && path === "/api/matches/lobbies")
-        return respond(res, 200, await createCustomLobby(request));
+        throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
     if (method === "POST" && path === "/api/matches/duel-challenges")
-        return respond(res, 200, await sendDuelChallenge(request));
+        throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
     if (method === "POST" && path === "/api/matches/quick-match")
-        return respond(res, 200, await startQuickMatch(request));
+        throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
     if (method === "GET" && path === "/api/matches/quick-match/status")
         return respond(res, 200, await getQuickMatchStatus(request));
     if (method === "POST" && path === "/api/matches/quick-match/cancel")
@@ -307,7 +323,7 @@ async function dispatch(req, res) {
     }
     match = /^\/api\/matches\/duel-challenges\/([^/]+)\/response$/.exec(path);
     if ((method === "POST" || method === "PATCH") && match) {
-        return respond(res, 200, await respondDuelChallenge(apiRequest(uid, body, { challengeId: decodeParam(match[1]) })));
+        throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
     }
     match = /^\/api\/matches\/([^/]+)\/(join|ready|start|guesses|expire|leave|advance)$/.exec(path);
     if (match) {
@@ -315,11 +331,11 @@ async function dispatch(req, res) {
         const action = match[2];
         const matchRequest = apiRequest(uid, body, { matchId }, version);
         if (action === "join" && method === "POST")
-            return respond(res, 200, await joinCustomMatch(matchRequest));
+            throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
         if (action === "ready" && method === "PUT")
             return respond(res, 200, await setMatchReady(matchRequest));
         if (action === "start" && method === "POST")
-            return respond(res, 200, await startCustomMatch(matchRequest));
+            throw new ApiError("failed-precondition", "Word Guess online matches are no longer available.");
         if (action === "guesses" && method === "POST")
             return respond(res, 200, await submitMatchGuess(matchRequest));
         if (action === "expire" && method === "POST")
